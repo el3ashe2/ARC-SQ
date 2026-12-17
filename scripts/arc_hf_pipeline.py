@@ -68,6 +68,78 @@ def read_header(arc_path):
 
 
 # --------------------------------------------------------------------------
+# 0) Validate: only original FP16/BF16 safetensors checkpoints are accepted
+# --------------------------------------------------------------------------
+ALLOWED_DTYPES = {"F16", "BF16", "F32"}
+QUANT_HINTS = ("gguf", "gptq", "awq", "fp8", "int4", "int8", "4bit", "8bit",
+               "bnb", "exl2", "mlx", "onnx", "hqq", "quanto", "compressed-tensors")
+
+
+def _local_safetensors_dtypes(model_dir, max_files=3):
+    """Read only the JSON header of the first safetensors shards (cheap)."""
+    dtypes = set()
+    shards = sorted(Path(model_dir).glob("*.safetensors"))[:max_files]
+    for sh in shards:
+        with open(sh, "rb") as f:
+            (hlen,) = struct.unpack("<Q", f.read(8))
+            hdr = json.loads(f.read(hlen).decode("utf-8"))
+        for k, v in hdr.items():
+            if k == "__metadata__":
+                continue
+            dt = v.get("dtype")
+            if dt:
+                dtypes.add(dt)
+    return dtypes
+
+
+def validate_original_model(model_id, allow_non_16bit=False):
+    """Refuse already-quantized repos (GGUF/GPTQ/AWQ/FP8/INT4/INT8...).
+
+    ARC-SQ must always compress the original FP16/BF16 safetensors weights.
+    """
+    from huggingface_hub import HfApi, hf_hub_download
+
+    low = model_id.split("/")[-1].lower()
+    hints = [k for k in QUANT_HINTS if k in low]
+    info = HfApi().model_info(model_id, files_metadata=False)
+    files = [s.rfilename for s in (info.siblings or [])]
+    st = [f for f in files if f.endswith(".safetensors")]
+    gg = [f for f in files if f.endswith(".gguf")]
+    problems = []
+    if hints:
+        problems.append(f"repo name looks quantized: {hints}")
+    if gg:
+        problems.append(f"repo contains {len(gg)} .gguf file(s)")
+    if not st:
+        problems.append("no .safetensors files found")
+    try:
+        cfg = json.loads(Path(hf_hub_download(model_id, "config.json")).read_text())
+        qc = cfg.get("quantization_config")
+        if qc:
+            problems.append(f"config.json has quantization_config={qc}")
+    except Exception as e:
+        log(f"[validate] warning: could not read config.json ({e})")
+    meta = getattr(info, "safetensors", None) or {}
+    params = meta.get("parameters") if isinstance(meta, dict) else None
+    if params:
+        dtypes = set(params.keys())
+        bad = dtypes - ALLOWED_DTYPES
+        if bad:
+            problems.append(f"non-16-bit safetensors dtypes: {sorted(bad)}")
+        if not (dtypes & {"F16", "BF16"}):
+            problems.append(f"no FP16/BF16 weights: {sorted(dtypes)}")
+    if problems:
+        msg = ("[validate] refusing model (must be the original FP16/BF16 safetensors checkpoint): "
+               + "; ".join(problems))
+        if allow_non_16bit:
+            log(msg + "  [allowed by --allow-non-16bit]")
+        else:
+            raise SystemExit(msg + "\n  Use e.g. Qwen/Qwen3.5-4B (not -FP8 / -GPTQ-Int4 / GGUF repos).")
+    log(f"[validate] OK: safetensors dtypes={sorted(params.keys()) if params else 'unknown'}")
+    return True
+
+
+# --------------------------------------------------------------------------
 # 1) Download model
 # --------------------------------------------------------------------------
 def download_model(model_id, models_dir):
@@ -460,10 +532,24 @@ def process_model(model_id, args):
               "r_bits": args.r_bits, "flags": "--compress-lm-head --quant-embed " + (args.extra_pack_args or ""),
               "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")}
 
+    # 0) validate original FP16/BF16 safetensors
+    if not (args.skip_pack and arc_path.exists()):
+        validate_original_model(model_id, allow_non_16bit=args.allow_non_16bit)
+
     # 1) download
     model_dir = None
     if not (args.skip_pack and arc_path.exists()):
         model_dir = download_model(model_id, models_dir)
+        dt = _local_safetensors_dtypes(model_dir)
+        report["safetensors_dtypes"] = sorted(dt)
+        bad = dt - ALLOWED_DTYPES
+        if bad or not (dt & {"F16", "BF16"}):
+            msg = f"[validate] local weights are not FP16/BF16: {sorted(dt)}"
+            if args.allow_non_16bit:
+                log(msg + " [allowed by --allow-non-16bit]")
+            else:
+                raise SystemExit(msg + " — refusing to compress a quantized checkpoint")
+        log(f"[validate] local safetensors dtypes={sorted(dt)}")
     # 2) pack
     if arc_path.exists() and args.resume:
         log(f"[pack] resume: using existing {arc_path}")
@@ -543,6 +629,8 @@ def main():
     ap.add_argument("--ppl-tokens", type=int, default=4096)
     ap.add_argument("--gen-tokens", type=int, default=64)
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--allow-non-16bit", action="store_true",
+                    help="bypass the FP16/BF16 safetensors check (NOT recommended)")
     ap.add_argument("--skip-pack", action="store_true")
     ap.add_argument("--skip-weight-err", action="store_true")
     ap.add_argument("--skip-eval", action="store_true")
