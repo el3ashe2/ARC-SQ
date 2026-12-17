@@ -39,23 +39,172 @@ Packed into a pure **16-bit (`uint16`)** aligned format ($\approx 5.33\text{ bit
 
 ## ⚡ Quick Start
 
-### 1. Pack any Hugging Face Model to `.arc`
+### 0. Install
+
 ```bash
-python arc_format.py pack --model Qwen/Qwen3.5-9B --out qwen3.5-9b-v4.arc --r-bits 6
+git clone https://github.com/el3ashe2/ARC-SQ.git
+cd ARC-SQ
+pip install -r requirements.txt
 ```
 
-### 2. Launch OpenAI-Compatible Streaming Server (for Open WebUI / VS Code)
+Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8` on an RTX 2070 8GB. A CUDA GPU is strongly recommended; CPU (`--device cpu`) works only as a slow reference.
+
+### 1. Convert a Hugging Face model to `.arc`
+
+`arc_format.py pack` streams the safetensors shards directly into a single `.arc` file (model + tokenizer), so you do not need to load the full model in RAM:
+
 ```bash
+# Qwen3.5-9B — exact recipe behind the 6.51 GiB / 12.39 PPL row above (~9 min, ~20 GB disk for the HF download)
+python arc_format.py pack --model Qwen/Qwen3.5-9B --out qwen3.5-9b-v4.arc \
+  --r-bits 6 --compress-lm-head --quant-embed
+
+# Qwen3.5-0.8B (~1 min)
+python arc_format.py pack --model Qwen/Qwen3.5-0.8B --out qwen3.5-0.8b-v4.arc \
+  --r-bits 6 --compress-lm-head --quant-embed
+```
+
+| Flag | Meaning |
+| :--- | :--- |
+| `--r-bits 6` | ARC v4: full 16-bit code = 5 arc + 5 theta + 6 radius (recommended) |
+| `--r-bits 5` | legacy `arc_t5r5` (15-bit code); default for backward compatibility |
+| `--codes16` | store legacy 15-bit codes as `uint16` (faster GPU decode, +6.7% size) |
+| `--compress-lm-head` | ARC-compress `lm_head` as a chunked Linear (required for low-VRAM 9B / 0.8B) |
+| `--quant-embed` | store `embed_tokens` as per-row Q8 (halves embedding size) |
+| `--local-files-only` | use the local Hugging Face cache (offline) |
+| `--zstd` / `--zstd-level N` | Zstd-compress code streams (used for MoE) |
+| `--no-experts` | do not compress 3D expert tensors in MoE models |
+| `--no-streaming` | load the whole model in RAM first (needs ~2x model size RAM) |
+
+Notes:
+- MoE models (Qwen1.5-MoE etc.) are detected automatically: 3D expert tensors are compressed per expert and loaded on demand (see `arc_moe.py`).
+- The output is a single portable `.arc` file; nothing else is needed to run it.
+- Check the result with the evaluation script:
+  ```bash
+  python test_qwen35_server.py --model Qwen/Qwen3.5-9B --arc qwen3.5-9b-v4.arc \
+    --skip-pack --skip-orig --skip-ollama --compress-lm-head --quant-embed --report report_9b_v4.json
+  ```
+
+### 2. Run the OpenAI-compatible server
+
+```bash
+# foreground
 python arc_server.py --arc qwen3.5-9b-v4.arc --host 0.0.0.0 --port 8092
-```
-Connect **Open WebUI** or **Continue (VS Code)** to `http://localhost:8092/v1`.
 
-### Requirements
-```bash
-pip install torch transformers triton numpy
-# optional: fastapi uvicorn (arc_server.py), lm_eval (arc_eval.py), psutil (arc_moe.py), diffusers/Pillow (arc_diffusion.py)
+# or background helper (PID + logs in logs/server_<port>.log)
+./start_arc_server.sh qwen3.5-9b-v4.arc 8092
+# later: ./stop_arc_server.sh 8092
 ```
-`arc_format.py pack` also supports `--compress-lm-head` and `--quant-embed` (used for the 9B / 0.8B numbers above), and MoE models are packed automatically with `--r-bits 6`.
+
+Verify it is alive:
+
+```bash
+curl http://127.0.0.1:8092/health
+curl http://127.0.0.1:8092/v1/models
+
+# streaming chat (SSE)
+curl -N http://127.0.0.1:8092/v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"qwen3.5-9b-v4","stream":true,"messages":[{"role":"user","content":"Explain ARC-SQ in one sentence."}]}'
+```
+
+| Endpoint | Description |
+| :--- | :--- |
+| `GET /health` | status + loaded model name |
+| `GET /v1/models` | lists the served model id (`--served-model-name`, default = `.arc` filename) |
+| `POST /v1/chat/completions` | OpenAI chat API, `stream=true` for SSE |
+| `POST /v1/completions` | OpenAI text-completion API, `stream=true` for SSE |
+
+**Behaviour**
+- **Sampling**: greedy by default (`temperature` omitted or `0`); send `temperature > 0` (and optional `top_p`) to sample.
+- **Thinking mode**: off by default. Enable globally with `--thinking`, or per request with `enable_thinking: true`, `thinking: true`, or `reasoning_effort: "medium"` (also accepts `chat_template_kwargs.enable_thinking`).
+- **Auth**: no API key is required; any non-empty key works for clients that demand one.
+- **Idle unload**: after `--idle-timeout` seconds (default 180) the model is unloaded from VRAM and reloaded on the next request (`0` disables).
+
+| Server flag | Default | Meaning |
+| :--- | :--- | :--- |
+| `--arc` | (required) | path to the `.arc` model |
+| `--host` / `--port` | `127.0.0.1` / `8080` | bind address (use `0.0.0.0` to expose on LAN) |
+| `--served-model-name` | filename | model id shown to clients |
+| `--max-new-tokens` | `auto` | default max output tokens (`auto` = tuned from free VRAM) |
+| `--max-prompt-tokens` | `auto` | max prompt tokens kept |
+| `--max-new-cap` | `auto` | hard cap on per-request `max_tokens` |
+| `--idle-timeout` | `180` | seconds before unloading the model (0 = never) |
+| `--ollama-url` | `http://127.0.0.1:11434` | Ollama API used to auto-unload models when VRAM is low (empty = off) |
+| `--embed-cpu` | off | keep Q8 `embed_tokens` on CPU to save VRAM |
+| `--no-graph` | off | disable CUDA Graph (eager decode, slower) |
+| `--thinking` | off | enable thinking mode by default |
+| `--no-warmup` / `--quiet` | off | skip warmup / less logging |
+
+### 3. Connect Open WebUI
+
+**Option A — Docker (recommended)**
+
+```bash
+docker run -d -p 3000:8080 --add-host=host.docker.internal:host-gateway \
+  -v open-webui:/app/backend/data --name open-webui \
+  ghcr.io/open-webui/open-webui:main
+```
+
+Open `http://localhost:3000`, create the admin account, then:
+
+1. **Settings → Connections → OpenAI API**
+2. **Base URL**: `http://host.docker.internal:8092/v1` (server on the same machine; `--add-host` above makes this work on Linux too) or `http://<server-ip>:8092/v1` if the server runs on another machine.
+3. **API Key**: any non-empty string, e.g. `arc` (the server does not validate it, but Open WebUI requires a non-empty key).
+4. Click **Save** (✔), then refresh the model list at the top of the chat and pick `qwen3.5-9b-v4` (or your `--served-model-name`).
+
+Streaming works out of the box (SSE). If the server is on a remote host, start it with `--host 0.0.0.0` and open the firewall, or tunnel it locally:
+
+```bash
+ssh -N -L 8092:127.0.0.1:8092 user@server-ip
+# then use http://host.docker.internal:8092/v1 as the Base URL
+```
+
+**Option B — pip**
+
+```bash
+pip install open-webui
+open-webui serve          # http://localhost:8080
+```
+
+Use the same connection settings (`http://localhost:8092/v1`, key `arc`).
+
+> First request after idle waits for the model to load (~7–10 s for 9B) and warm up; keep the chat open and subsequent tokens stream at the speeds in the benchmark table.
+
+### 4. Connect Continue (VS Code)
+
+Add to `~/.continue/config.yaml`:
+
+```yaml
+models:
+  - name: ARC-SQ Qwen3.5-9B
+    provider: openai
+    model: qwen3.5-9b-v4
+    apiBase: http://localhost:8092/v1
+    apiKey: arc
+    roles: [chat, edit, apply]
+```
+
+### 5. Use any OpenAI SDK
+
+```python
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8092/v1", api_key="arc")
+stream = client.chat.completions.create(
+    model="qwen3.5-9b-v4",
+    messages=[{"role": "user", "content": "Hello!"}],
+    stream=True,
+)
+for chunk in stream:
+    print(chunk.choices[0].delta.content or "", end="", flush=True)
+```
+
+### Troubleshooting
+
+- **CUDA out of memory**: stop Ollama models (`--ollama-url` unloads them automatically before loading), add `--embed-cpu`, or use a smaller model. 9B needs ~6.9 GiB VRAM; 0.8B ~1.1 GiB.
+- **Empty model list in Open WebUI**: test `curl http://<base-host>:8092/v1/models` from the machine running Open WebUI; inside Docker, `127.0.0.1` is the container itself — use `host.docker.internal` or the host IP.
+- **`causal_conv1d` fallback warning**: harmless, transformers uses its reference PyTorch path.
+- **Slow first token**: model is loading/warming up after idle unload; set `--idle-timeout 0` to keep it resident.
+- **Truncated answers**: raise `--max-new-tokens` (or `max_tokens` in the request); with thinking mode on, most tokens go to reasoning.
 
 ---
 
@@ -71,6 +220,8 @@ pip install torch transformers triton numpy
 | `arc_torch_gpu.py` | Pure PyTorch GPU backend (`TorchArcLinear`, `ChunkedArcLinear`, `Q8Embedding`) |
 | `arc_fastgen.py` | Decode engine with CUDA Graph + `StaticCache` (greedy / streaming) |
 | `arc_server.py` | OpenAI-compatible streaming API server (`/v1`) |
+| `start_arc_server.sh`, `stop_arc_server.sh` | Background server launcher / stopper (logs in `logs/server_<port>.log`) |
+| `requirements.txt` | Python dependencies (core + server; optional extras listed in comments) |
 | `arc_moe.py` | MoE support: expert tensors packed as 3D ARC tensors, Direct Top-K, Zstd streams |
 | `arc_diffusion.py` | Diffusion UNet compression (`SDXL-Turbo`, 743 layers) |
 | `entropy_measure.py` | Shannon entropy measurement of ARC code streams |

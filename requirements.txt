@@ -1,0 +1,16 @@
+# Core runtime
+torch>=2.1
+transformers>=4.45
+safetensors
+numpy>=1.24
+triton>=3.0        # fused GPU kernels (arc_triton_gpu.py)
+
+# OpenAI-compatible server (arc_server.py)
+fastapi
+uvicorn
+
+# Optional extras:
+#   psutil                  -> arc_moe.py (RAM / VRAM reporting)
+#   lm_eval                 -> arc_eval.py (zero-shot benchmarks)
+#   diffusers, Pillow       -> arc_diffusion.py (SDXL-Turbo UNet compression)
+#   openai                  -> Python client examples

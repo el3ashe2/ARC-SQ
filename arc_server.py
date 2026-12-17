@@ -419,7 +419,7 @@ def _warmup_prefill():
     t0 = time.perf_counter()
     try:
         with torch.no_grad():
-            lm = MODEL.model.language_model
+            lm = MODEL.model.language_model if hasattr(MODEL.model, "language_model") else MODEL.model
             ids = TOKENIZER("Hello", return_tensors="pt").input_ids.to(S.device)
             lm(input_ids=ids, use_cache=False)
             head = MODEL.lm_head
