@@ -1,0 +1,40 @@
+cff-version: 1.2.0
+message: "If you use ARC-SQ in your research or software, please cite the paper below."
+type: software
+title: "ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization for Dense, MoE, and Diffusion Models"
+abstract: >-
+  ARC-SQ is a closed-form, zero-calibration, codebook-free 3D spherical vector
+  quantization method (5+5+6 bits per triple, ~5.33 bits/weight) with a fused
+  Triton split-K inference engine and CUDA Graph execution for Dense LLMs, MoE
+  models, and Diffusion UNets.
+authors:
+  - family-names: Aamer
+    given-names: Ahmed
+    affiliation: "Independent AI Systems Researcher"
+date-released: 2026-12-17
+version: "4.0"
+license: Apache-2.0
+doi: 10.6084/m9.figshare.35357518
+url: "https://doi.org/10.6084/m9.figshare.35357518"
+repository-code: "https://github.com/el3ashe2/ARC-SQ"
+keywords:
+  - vector quantization
+  - spherical quantization
+  - post-training quantization
+  - calibration-free
+  - LLM inference
+  - Triton kernels
+  - CUDA Graph
+  - mixture-of-experts
+  - diffusion models
+preferred-citation:
+  type: article
+  title: "ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization for Dense, MoE, and Diffusion Models"
+  authors:
+    - family-names: Aamer
+      given-names: Ahmed
+  year: 2026
+  month: 12
+  publisher: Figshare
+  doi: 10.6084/m9.figshare.35357518
+  url: "https://doi.org/10.6084/m9.figshare.35357518"

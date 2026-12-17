@@ -2,9 +2,12 @@
 
 **Calibration-Free, Codebook-Free Compression & Fused Triton Inference Engine for Dense LLMs, MoE, and Diffusion Models.**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![DOI](https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.35357518-2e8b57.svg)](https://doi.org/10.6084/m9.figshare.35357518)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![CUDA / Triton](https://img.shields.io/badge/CUDA-Triton-orange.svg)]()
+
+**📄 Paper:** *ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization for Dense, MoE, and Diffusion Models* — Ahmed Aamer (2026) — **DOI: [10.6084/m9.figshare.35357518](https://doi.org/10.6084/m9.figshare.35357518)**
 
 ## 🚀 Overview
 **ARC-SQ** replaces traditional 1D scalar quantization (NF4, INT4/5) and calibration-heavy methods (GPTQ, AWQ) with **closed-form 3D spherical geometry**. Every 3 channel-aligned weights are grouped into a 3D vector $(x, y, z)$ and encoded directly onto a sphere using:
@@ -231,6 +234,26 @@ for chunk in stream:
 | `ARC_Qwen3.5_results.md` | Full experiment log and measured results (Arabic) |
 | `benchmarks/` | Final JSON reports for v4 (0.8B, 9B, MoE, vision, entropy) |
 | `assets/` | Visual comparison images (`orig_img.png`, `arc_v4_img.png`) |
+| `CITATION.cff` | Citation metadata (author, DOI, license) for GitHub's "Cite this repository" |
+
+---
+
+## 📄 Citation
+
+If you use ARC-SQ in your research or software, please cite the paper (DOI: [10.6084/m9.figshare.35357518](https://doi.org/10.6084/m9.figshare.35357518)). Citation metadata is also provided in [`CITATION.cff`](CITATION.cff):
+
+```bibtex
+@misc{aamer2026arcsq,
+  author       = {Aamer, Ahmed},
+  title        = {ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization
+                  for Dense, MoE, and Diffusion Models},
+  year         = {2026},
+  month        = dec,
+  publisher    = {Figshare},
+  doi          = {10.6084/m9.figshare.35357518},
+  url          = {https://doi.org/10.6084/m9.figshare.35357518}
+}
+```
 
 ---
 
