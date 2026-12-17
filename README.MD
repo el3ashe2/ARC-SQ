@@ -55,13 +55,15 @@ Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8`
 
 ```bash
 # Qwen3.5-9B — exact recipe behind the 6.51 GiB / 12.39 PPL row above (~9 min, ~20 GB disk for the HF download)
-python arc_format.py pack --model Qwen/Qwen3.5-9B --out qwen3.5-9b-v4.arc \
+python arc_format.py pack --model Qwen/Qwen3.5-9B --out Qwen3.5-9B-arc.arc \
   --r-bits 6 --compress-lm-head --quant-embed
 
 # Qwen3.5-0.8B (~1 min)
-python arc_format.py pack --model Qwen/Qwen3.5-0.8B --out qwen3.5-0.8b-v4.arc \
+python arc_format.py pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
   --r-bits 6 --compress-lm-head --quant-embed
 ```
+
+> **Naming:** converted models are named `<Model>-arc.arc` (e.g. `Qwen3.5-9B-arc.arc`). The `-arc` suffix marks the ARC-compressed file, and the file name without `.arc` is also the **model id** the server exposes — so `Qwen3.5-9B-arc.arc` appears as **`Qwen3.5-9B-arc`** in Open WebUI / Continue / the OpenAI API (override with `--served-model-name`).
 
 | Flag | Meaning |
 | :--- | :--- |
@@ -80,7 +82,7 @@ Notes:
 - The output is a single portable `.arc` file; nothing else is needed to run it.
 - Check the result with the evaluation script:
   ```bash
-  python test_qwen35_server.py --model Qwen/Qwen3.5-9B --arc qwen3.5-9b-v4.arc \
+  python test_qwen35_server.py --model Qwen/Qwen3.5-9B --arc Qwen3.5-9B-arc.arc \
     --skip-pack --skip-orig --skip-ollama --compress-lm-head --quant-embed --report report_9b_v4.json
   ```
 
@@ -88,10 +90,10 @@ Notes:
 
 ```bash
 # foreground
-python arc_server.py --arc qwen3.5-9b-v4.arc --host 0.0.0.0 --port 8092
+python arc_server.py --arc Qwen3.5-9B-arc.arc --host 0.0.0.0 --port 8092
 
 # or background helper (PID + logs in logs/server_<port>.log)
-./start_arc_server.sh qwen3.5-9b-v4.arc 8092
+./start_arc_server.sh Qwen3.5-9B-arc.arc 8092
 # later: ./stop_arc_server.sh 8092
 ```
 
@@ -103,13 +105,13 @@ curl http://127.0.0.1:8092/v1/models
 
 # streaming chat (SSE)
 curl -N http://127.0.0.1:8092/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model":"qwen3.5-9b-v4","stream":true,"messages":[{"role":"user","content":"Explain ARC-SQ in one sentence."}]}'
+  -d '{"model":"Qwen3.5-9B-arc","stream":true,"messages":[{"role":"user","content":"Explain ARC-SQ in one sentence."}]}'
 ```
 
 | Endpoint | Description |
 | :--- | :--- |
 | `GET /health` | status + loaded model name |
-| `GET /v1/models` | lists the served model id (`--served-model-name`, default = `.arc` filename) |
+| `GET /v1/models` | lists the served model id (`--served-model-name`, default = file name without `.arc`, e.g. `Qwen3.5-9B-arc`) |
 | `POST /v1/chat/completions` | OpenAI chat API, `stream=true` for SSE |
 | `POST /v1/completions` | OpenAI text-completion API, `stream=true` for SSE |
 
@@ -123,7 +125,7 @@ curl -N http://127.0.0.1:8092/v1/chat/completions -H 'Content-Type: application/
 | :--- | :--- | :--- |
 | `--arc` | (required) | path to the `.arc` model |
 | `--host` / `--port` | `127.0.0.1` / `8080` | bind address (use `0.0.0.0` to expose on LAN) |
-| `--served-model-name` | filename | model id shown to clients |
+| `--served-model-name` | file name without `.arc` (e.g. `Qwen3.5-9B-arc`) | model id shown to clients |
 | `--max-new-tokens` | `auto` | default max output tokens (`auto` = tuned from free VRAM) |
 | `--max-prompt-tokens` | `auto` | max prompt tokens kept |
 | `--max-new-cap` | `auto` | hard cap on per-request `max_tokens` |
@@ -149,7 +151,7 @@ Open `http://localhost:3000`, create the admin account, then:
 1. **Settings → Connections → OpenAI API**
 2. **Base URL**: `http://host.docker.internal:8092/v1` (server on the same machine; `--add-host` above makes this work on Linux too) or `http://<server-ip>:8092/v1` if the server runs on another machine.
 3. **API Key**: any non-empty string, e.g. `arc` (the server does not validate it, but Open WebUI requires a non-empty key).
-4. Click **Save** (✔), then refresh the model list at the top of the chat and pick `qwen3.5-9b-v4` (or your `--served-model-name`).
+4. Click **Save** (✔), then refresh the model list at the top of the chat and pick **`Qwen3.5-9B-arc`** — the `.arc` file name without the extension (or your `--served-model-name`).
 
 Streaming works out of the box (SSE). If the server is on a remote host, start it with `--host 0.0.0.0` and open the firewall, or tunnel it locally:
 
@@ -177,7 +179,7 @@ Add to `~/.continue/config.yaml`:
 models:
   - name: ARC-SQ Qwen3.5-9B
     provider: openai
-    model: qwen3.5-9b-v4
+    model: Qwen3.5-9B-arc
     apiBase: http://localhost:8092/v1
     apiKey: arc
     roles: [chat, edit, apply]
@@ -190,7 +192,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="http://localhost:8092/v1", api_key="arc")
 stream = client.chat.completions.create(
-    model="qwen3.5-9b-v4",
+    model="Qwen3.5-9B-arc",
     messages=[{"role": "user", "content": "Hello!"}],
     stream=True,
 )
