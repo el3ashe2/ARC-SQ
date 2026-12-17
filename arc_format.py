@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import mmap
 import sys
 import os
 import re
@@ -375,7 +376,8 @@ def _reject_quantized_weight(key, t):
     """
     if os.environ.get("ARC_ALLOW_NON_16BIT") == "1":
         return t
-    if key.endswith(".weight") and t.dtype not in _ORIGINAL_TORCH_DTYPES:
+    is_weight = key.endswith(".weight") or ".experts." in key
+    if is_weight and t.dtype not in _ORIGINAL_TORCH_DTYPES:
         raise SystemExit(
             f"Refusing {key}: safetensors dtype is {t.dtype}, not FP16/BF16/FP32 — "
             "this is an already-quantized checkpoint (FP8/bnb style). ARC-SQ packs "
@@ -384,15 +386,40 @@ def _reject_quantized_weight(key, t):
     return t
 
 
+_LOOKUP_TABLE_HINTS = ("ngram_embedding", "lookup_table")
+
+
+def _is_lookup_table_name(name):
+    """جداول lookup ضخمة (مثل PLE/n-gram embeddings في Qwen4) — تُخزَّن في قسم مستقل."""
+    low = name.lower()
+    return any(h in low for h in _LOOKUP_TABLE_HINTS)
+
+
+def _lookup_shard_keys(tensor_to_shard, key):
+    """مفاتيح الشاردات `...ngram_embedding.shard_S.weight` المرتبة لو الجدول متقسّم في الـcheckpoint."""
+    stem = key[:-len(".weight")] if key.endswith(".weight") else key
+    prefix = stem + ".shard_"
+    out = []
+    for k in tensor_to_shard:
+        if k.startswith(prefix) and k.endswith(".weight"):
+            mid = k[len(prefix):-len(".weight")]
+            if mid.isdigit():
+                out.append((int(mid), k))
+    out.sort()
+    return [k for _, k in out]
+
+
 def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                        local_files_only=False, verbose=True,
                        compress_lm_head=False, quant_embed=False, codes16=False,
                        r_bits=5, compress_experts=True, zstd_compress=False,
-                       zstd_level=3):
+                       zstd_level=3, stream_shards=False):
     """يقرأ أوزان النموذج طبقة بطبقة من safetensors ويحزمها في .arc مباشرة.
 
     compress_lm_head=True: يضغط lm_head أيضاً بـ arc_t5r5 (كطبقة Linear عادية).
     quant_embed=True: يضغط جداول nn.Embedding بصيغة Q8 (per-row) بدل تخزينها fp16.
+    stream_shards=True: (للنماذج الضخمة) ينزّل شاردات safetensors من HF عند الحاجة فقط
+        ويحذف كل شارد بعد حزمه — الذروة على القرص = شارد واحد + ملف .arc.
     """
     from huggingface_hub import snapshot_download
     from safetensors import safe_open
@@ -401,10 +428,23 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
     path = Path(path)
     model_id_str = str(model_id)
     src = Path(model_id)
+    _stream_repo = None
     if not src.is_dir():
-        src = Path(snapshot_download(model_id_str, local_files_only=local_files_only))
+        if stream_shards:
+            # الإعداد/التوكنيزر فقط؛ الأوزان تُنزَّل شارداً شارداً وقت الحزم
+            src = Path(snapshot_download(
+                model_id_str, local_files_only=local_files_only,
+                allow_patterns=["*.json", "*.py", "*.model", "*.txt", "*.jinja",
+                                "tokenizer*", "tokenizer-compat/*"],
+            ))
+            _stream_repo = model_id_str
+        else:
+            src = Path(snapshot_download(model_id_str, local_files_only=local_files_only))
 
-    cfg = AutoConfig.from_pretrained(str(src), local_files_only=True)
+    try:
+        cfg = AutoConfig.from_pretrained(str(src), local_files_only=True, trust_remote_code=True)
+    except TypeError:
+        cfg = AutoConfig.from_pretrained(str(src), local_files_only=True)
     if hasattr(cfg, "_name_or_path"):
         cfg._name_or_path = model_id_str
     model_cls = _model_cls_for(cfg, getattr(cfg, "architectures", None))
@@ -421,11 +461,14 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
     if not linear_mods:
         raise ValueError("No compressible Linear layers found in model")
     compressed_keys = {name + ".weight" for name, _ in linear_mods}
+    all_embed_mods = [(name, mod) for name, mod in model.named_modules() if isinstance(mod, torch.nn.Embedding)]
+    lookup_mods = [(name, mod) for name, mod in all_embed_mods if _is_lookup_table_name(name)]
     embed_mods = (
-        [(name, mod) for name, mod in model.named_modules() if isinstance(mod, torch.nn.Embedding)]
+        [(name, mod) for name, mod in all_embed_mods if not _is_lookup_table_name(name)]
         if quant_embed else []
     )
     embed_keys = {name + ".weight" for name, _ in embed_mods}
+    lookup_keys = {name + ".weight" for name, _ in lookup_mods}
 
     # معاملات الخبراء ثلاثية الأبعاد (num_experts, out_features, in_features):
     # تُضغط كل مصفوفة خبير على حدة بـ ARC v4 مع فهرسة (Layer_ID, Expert_ID)
@@ -442,15 +485,20 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                 expert_params.append((name, p))
     expert_keys = {name for name, _ in expert_params}
 
-    # فهرس ملفات safetensors (واحد أو عدة shards)
+    # فهرس ملفات safetensors (واحد أو عدة shards) — مع --stream-shards تُنزَّل الشاردات عند الحاجة فقط
+    _shards_dir = src / "_arc_shards"
     tensor_to_shard = {}
     index_path = src / "model.safetensors.index.json"
     if index_path.exists():
         wm = json.loads(index_path.read_text(encoding="utf-8"))["weight_map"]
         for k, fn in wm.items():
-            tensor_to_shard[k] = str(src / fn)
+            tensor_to_shard[k] = fn if _stream_repo is not None else str(src / fn)
     else:
         files = sorted(src.glob("*.safetensors"))
+        if not files and _stream_repo is not None:
+            snapshot_download(_stream_repo, local_files_only=local_files_only,
+                              allow_patterns=["*.safetensors"])
+            files = sorted(src.glob("*.safetensors"))
         if not files:
             raise FileNotFoundError(f"No .safetensors files in {src}")
         for fn in files:
@@ -459,6 +507,41 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                     tensor_to_shard[k] = str(fn)
 
     shard_handles = {}
+    shard_paths = {}
+    _used_remaining = set()
+    _shard_pending = {}
+
+    def _resolve_shard(fn):
+        p = shard_paths.get(fn)
+        if p is not None:
+            return p
+        if _stream_repo is not None and not Path(fn).is_absolute() and not (src / fn).exists():
+            from huggingface_hub import hf_hub_download
+            _shards_dir.mkdir(parents=True, exist_ok=True)
+            p = str(hf_hub_download(_stream_repo, filename=fn,
+                                    local_files_only=local_files_only,
+                                    local_dir=str(_shards_dir)))
+        else:
+            p = fn if Path(fn).exists() else str(src / fn)
+        shard_paths[fn] = p
+        return p
+
+    def _release_shard_if_done(fn):
+        if _stream_repo is None or fn not in _shard_pending or _shard_pending[fn] > 0:
+            return
+        h = shard_handles.pop(fn, None)
+        if h is not None:
+            try:
+                h.__exit__(None, None, None)
+            except Exception:
+                pass
+        p = shard_paths.pop(fn, None)
+        if p is not None:
+            try:
+                if Path(p).is_file() and Path(p).parent == _shards_dir:
+                    os.remove(p)
+            except OSError:
+                pass
 
     def get_source_tensor(key):
         fn = tensor_to_shard.get(key)
@@ -466,9 +549,14 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             return None
         h = shard_handles.get(fn)
         if h is None:
-            h = safe_open(fn, framework="pt", device="cpu")
+            h = safe_open(_resolve_shard(fn), framework="pt", device="cpu")
             shard_handles[fn] = h
-        return _reject_quantized_weight(key, h.get_tensor(key))
+        t = h.get_tensor(key)
+        if key in _used_remaining:
+            _used_remaining.discard(key)
+            _shard_pending[fn] = _shard_pending.get(fn, 1) - 1
+            _release_shard_if_done(fn)
+        return _reject_quantized_weight(key, t)
 
     param_keys = set(dict(model.named_parameters()).keys())
     buffer_keys = [k for k, _ in model.named_buffers()]
@@ -501,6 +589,55 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
         fh_p.write(mv)
         payload_off += nbytes
         return off, nbytes
+
+    if _stream_repo is not None:
+        _used = set(compressed_keys)
+        _used |= {"model.language_model.embed_tokens.weight", "model.embed_tokens.weight"}
+        for _pname, _pex in expert_params:
+            if _pname in tensor_to_shard:
+                _used.add(_pname)
+                continue
+            _E = int(_pex.shape[0])
+            if _pname.endswith("gate_up_proj"):
+                _pre = _pname[: -len("gate_up_proj")]
+                for _ei in range(_E):
+                    _used.add(f"{_pre}{_ei}.gate_proj.weight")
+                    _used.add(f"{_pre}{_ei}.up_proj.weight")
+            elif _pname.endswith("down_proj"):
+                _pre = _pname[: -len("down_proj")]
+                for _ei in range(_E):
+                    _used.add(f"{_pre}{_ei}.down_proj.weight")
+            else:
+                _used.add(_pname)
+        for _n, _m in embed_mods:
+            _k = _n + ".weight"
+            if _k in tensor_to_shard:
+                _used.add(_k)
+        for _n, _m in lookup_mods:
+            _k = _n + ".weight"
+            if _k in tensor_to_shard:
+                _used.add(_k)
+            else:
+                _used.update(_lookup_shard_keys(tensor_to_shard, _k))
+        for _k in model.state_dict().keys():
+            if (_k in compressed_keys or _k in embed_keys or _k in lookup_keys
+                    or _k in expert_keys):
+                continue
+            if _k == "lm_head.weight" and getattr(cfg, "tie_word_embeddings", False):
+                continue
+            if _k in tensor_to_shard:
+                _used.add(_k)
+        for _k in buffer_keys:
+            if _k in tensor_to_shard:
+                _used.add(_k)
+        _used_remaining = {_k for _k in _used if _k in tensor_to_shard}
+        _shard_pending = {}
+        for _k in _used_remaining:
+            _fn = tensor_to_shard[_k]
+            _shard_pending[_fn] = _shard_pending.get(_fn, 0) + 1
+        if verbose:
+            print(f"  stream-shards: {len(_used_remaining)} tensors across "
+                  f"{len(_shard_pending)} shards will be fetched on demand", flush=True)
 
     expert_entries = {}
     expert_compressed_bytes = 0
@@ -576,23 +713,38 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                 proj = "generic"
                 prefix = None
             experts_meta = []
+            fused_t = None
             for ei in range(E):
                 if proj == "gate_up" and prefix is not None:
                     g = get_source_tensor(f"{prefix}{ei}.gate_proj.weight")
                     u = get_source_tensor(f"{prefix}{ei}.up_proj.weight")
-                    if g is None or u is None:
-                        raise KeyError(f"Expert weight missing: {prefix}{ei}.gate_proj/up_proj")
-                    w = torch.cat([g, u], dim=0).to(device="cpu", dtype=torch.float32).numpy()
+                    if g is not None and u is not None:
+                        w = torch.cat([g, u], dim=0).to(device="cpu", dtype=torch.float32).numpy()
+                        del g, u
+                    else:
+                        # نسخ MoE المدمجة (Qwen4…): الخبراء في موتر 3D واحد باسم experts.gate_up_proj
+                        if fused_t is None:
+                            fused_t = get_source_tensor(pname)
+                            if fused_t is None:
+                                raise KeyError(f"Expert weight missing: {prefix}{ei}.gate_proj/up_proj and {pname}")
+                        w = fused_t[ei].to(device="cpu", dtype=torch.float32).numpy()
                 elif proj == "down" and prefix is not None:
                     d = get_source_tensor(f"{prefix}{ei}.down_proj.weight")
-                    if d is None:
-                        raise KeyError(f"Expert weight missing: {prefix}{ei}.down_proj.weight")
-                    w = d.to(device="cpu", dtype=torch.float32).numpy()
+                    if d is not None:
+                        w = d.to(device="cpu", dtype=torch.float32).numpy()
+                        del d
+                    else:
+                        if fused_t is None:
+                            fused_t = get_source_tensor(pname)
+                            if fused_t is None:
+                                raise KeyError(f"Expert weight missing: {prefix}{ei}.down_proj.weight and {pname}")
+                        w = fused_t[ei].to(device="cpu", dtype=torch.float32).numpy()
                 else:
                     full = get_source_tensor(pname)
                     if full is None:
                         raise KeyError(f"Expert weight missing: {pname}")
                     w = full[ei].to(device="cpu", dtype=torch.float32).numpy()
+                    del full
                 pck = pack_arc_layer(w, codes16=codes16, r_bits=r_bits)
                 del w
                 stream = np.ascontiguousarray(pck["stream"], dtype=np.uint8)
@@ -619,6 +771,7 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                     }
                 )
                 n_expert_mats += 1
+            del fused_t
             expert_entries[pname] = {
                 "num_experts": int(E),
                 "shape": [int(E), int(out_dim), int(in_dim)],
@@ -649,6 +802,8 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                 continue  # يُخزَّن مضغوطاً Q8 في قسم quant_embed
             if key in expert_keys:
                 continue  # مصفوفات الخبراء تُضغط في قسم expert_params
+            if key in lookup_keys:
+                continue  # جداول lookup تُخزَّن في قسم lookup_tables
             if key == "lm_head.weight" and getattr(cfg, "tie_word_embeddings", False):
                 continue  # مربوط بـ embed_tokens ويُستعاد عند التحميل عبر tie_weights
             # MoE fused expert weights: reconstruct from individual expert weights in safetensors
@@ -744,31 +899,94 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             }
             del t, q, scales, q_arr, s_arr
 
+        # جداول lookup ضخمة (PLE/n-gram embeddings): Q8 لكل صف في قسم مستقل
+        # (تبقى في رام الجهاز أو mmap على SSD وقت التشغيل، وتُقرأ منها الصفوف المطلوبة فقط)
+        lookup_tables = {}
+        for name, mod in lookup_mods:
+            key = name + ".weight"
+            shard_keys = [] if key in tensor_to_shard else _lookup_shard_keys(tensor_to_shard, key)
+            if shard_keys:
+                sources = shard_keys
+            elif key in tensor_to_shard:
+                sources = [key]
+            else:
+                raise KeyError(f"Lookup table weight missing from safetensors: {key}")
+            pad = (-payload_off) % 8
+            if pad:
+                fh_p.write(b"\x00" * pad)
+                payload_off += pad
+            q_off = payload_off
+            total_rows = 0
+            dim = 0
+            scale_chunks = []
+            step = 8192
+            for sk in sources:
+                t = get_any_tensor(sk)
+                if t is None:
+                    raise KeyError(f"Lookup shard missing: {sk}")
+                rows, d = int(t.shape[0]), int(t.shape[1])
+                dim = d
+                for r0 in range(0, rows, step):
+                    r1 = min(r0 + step, rows)
+                    w = t[r0:r1].float()
+                    sc = w.abs().amax(dim=1).clamp_min(1e-12) / 127.0
+                    q = torch.round(w / sc[:, None]).clamp(-127.0, 127.0).to(torch.int8)
+                    qb = q.numpy().tobytes()
+                    fh_p.write(qb)
+                    payload_off += len(qb)
+                    scale_chunks.append(sc.numpy())
+                total_rows += rows
+                del t
+            q_size = payload_off - q_off
+            pad = (-payload_off) % 8
+            if pad:
+                fh_p.write(b"\x00" * pad)
+                payload_off += pad
+            s_off = payload_off
+            scales_np = np.concatenate(scale_chunks) if len(scale_chunks) > 1 else scale_chunks[0]
+            sb = np.ascontiguousarray(scales_np, dtype=np.float32).tobytes()
+            fh_p.write(sb)
+            payload_off += len(sb)
+            lookup_tables[key] = {
+                "shape": [int(total_rows), int(dim)],
+                "scheme": "q8_row",
+                "q_off": int(q_off),
+                "q_size": int(q_size),
+                "s_off": int(s_off),
+                "s_size": int(len(sb)),
+                "n_shards": int(len(sources)),
+            }
+            if verbose:
+                print(f"  packed lookup table {name}: {total_rows} x {dim} Q8 "
+                      f"({q_size / (1 << 30):.2f} GiB q, {len(sb) / (1 << 20):.0f} MiB scales)",
+                      flush=True)
+            del scale_chunks, scales_np, sb
+
         # ملفات الـtokenizer
         tok_manifest = {}
         tok_id = None
         if with_tokenizer:
             tok = tokenizer
             if tok is None:
-                tok = AutoTokenizer.from_pretrained(str(src), local_files_only=True)
+                try:
+                    tok = AutoTokenizer.from_pretrained(str(src), local_files_only=True,
+                                                        trust_remote_code=True)
+                except TypeError:
+                    tok = AutoTokenizer.from_pretrained(str(src), local_files_only=True)
             tmpdir = tempfile.mkdtemp(prefix="arc_tok_")
             try:
                 tok.save_pretrained(tmpdir)
-                for fn in sorted(os.listdir(tmpdir)):
-                    fp = os.path.join(tmpdir, fn)
-                    if os.path.isfile(fp):
+                for root, _dirs, _files in os.walk(tmpdir):
+                    for fn in sorted(_files):
+                        fp = os.path.join(root, fn)
+                        rel = os.path.relpath(fp, tmpdir).replace(os.sep, "/")
                         data = Path(fp).read_bytes()
                         off, size = write_blob_bytes(memoryview(data).cast("B"))
-                        tok_manifest[fn] = {"off": off, "size": size}
-                        if fn == "tokenizer.json":
+                        tok_manifest[rel] = {"off": off, "size": size}
+                        if rel == "tokenizer.json":
                             tok_id = hashlib.sha1(data).hexdigest()
             finally:
-                for fn in os.listdir(tmpdir):
-                    try:
-                        os.remove(os.path.join(tmpdir, fn))
-                    except OSError:
-                        pass
-                os.rmdir(tmpdir)
+                shutil.rmtree(tmpdir, ignore_errors=True)
             if tok_id is None:
                 tok_id = hashlib.sha1(json.dumps(tok_manifest, sort_keys=True).encode()).hexdigest()
 
@@ -783,6 +1001,7 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             "layers": layers,
             "nonlinear": nonlinear,
             "quant_embed": quant_embed,
+            "lookup_tables": lookup_tables,
             "tokenizer_files": tok_manifest,
             "tokenizer_id": tok_id,
             "compressed_bytes": compressed_bytes,
@@ -874,6 +1093,8 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             payload_path.unlink()
         except OSError:
             pass
+        if _stream_repo is not None:
+            shutil.rmtree(_shards_dir, ignore_errors=True)
 
     file_size = path.stat().st_size
     stats = {
@@ -885,6 +1106,8 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
         "zstd_size": int(zstd_size),
         "n_layers": len(layers),
         "n_expert_params": len(expert_entries),
+        "n_lookup_tables": len(lookup_tables),
+        "lookup_bytes": int(sum(int(m["q_size"]) + int(m["s_size"]) for m in lookup_tables.values())),
         "t_pack": t_pack,
         "t_expert_pack": float(t_expert_pack) if expert_params else 0.0,
         "t_zstd": float(stats_zstd_s),
@@ -1007,10 +1230,16 @@ def _load_tokenizer(header, fh, payload_start, stats):
             data = fh.read(size)
             if len(data) != size:
                 raise IOError("Unexpected end of .arc tokenizer data")
-            (tok_dir / fn).write_bytes(data)
+            dst = tok_dir / fn
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_bytes(data)
         marker.write_text("ok")
     t0 = time.perf_counter()
-    tok = AutoTokenizer.from_pretrained(str(tok_dir), local_files_only=True)
+    try:
+        tok = AutoTokenizer.from_pretrained(str(tok_dir), local_files_only=True,
+                                            trust_remote_code=True)
+    except TypeError:
+        tok = AutoTokenizer.from_pretrained(str(tok_dir), local_files_only=True)
     stats["tokenizer_s"] = time.perf_counter() - t0
     return tok
 
@@ -1107,7 +1336,7 @@ def _zstd_streams_to_buffers(fh, payload_start, header, device):
     return gpu_comp, cpu_comp
 
 
-def _load_comp_streams(fh, payload_start, header, device):
+def _load_comp_streams(fh, payload_start, header, device, load_experts=True):
     """يعيد (gpu_comp, cpu_comp, payload_bias) لمنطقة تيارات الأكواد المضغوطة."""
     comp_bytes = int(header["compressed_bytes"])
     exp_bytes = int(header.get("expert_compressed_bytes", 0))
@@ -1117,6 +1346,10 @@ def _load_comp_streams(fh, payload_start, header, device):
         gpu_comp = torch.zeros(comp_bytes + 128, dtype=torch.uint8, device=device)
         _stream_region_to_gpu(fh, payload_start, 0, comp_bytes, gpu_comp[:comp_bytes], device)
         cpu_comp = None
+        if exp_bytes > 0 and load_experts:
+            # تيارات الخبراء (غير مضغوطة بـ zstd) كانت تُتجاهل سابقاً؛ تُحمَّل الآن إلى RAM
+            cpu_comp = torch.empty(exp_bytes, dtype=torch.uint8)
+            _read_exact(fh, payload_start + comp_bytes, cpu_comp.numpy())
     return gpu_comp, cpu_comp, _payload_bias(payload_start, header)
 
 
@@ -1140,6 +1373,8 @@ class ArcMoEExperts(torch.nn.Module):
         self.gate_up_meta = None
         self.down_meta = None
         self.cpu_comp = None
+        self._mm = None          # mmap لملف .arc (وضع ARC_EXPERT_STORE=disk)
+        self._file_base = 0      # إزاحة بداية منطقة الخبراء داخل الملف
         self._stream_buf = None
         self._rmax_buf = None
         self._scratch = None
@@ -1149,8 +1384,7 @@ class ArcMoEExperts(torch.nn.Module):
         self.gate_up_meta = gate_up
         self.down_meta = down
 
-    def set_streams(self, cpu_comp):
-        self.cpu_comp = cpu_comp
+    def _alloc_buffers(self):
         max_stream = 0
         max_rmax = 0
         max_elems = 0
@@ -1166,13 +1400,32 @@ class ArcMoEExperts(torch.nn.Module):
             self._rmax_buf = torch.empty(max_rmax + 16, dtype=torch.float32, device=self.device)
             self._scratch = torch.empty(max_elems, dtype=torch.float16, device=self.device)
 
+    def set_streams(self, cpu_comp):
+        self.cpu_comp = cpu_comp
+        self._mm = None
+        self._alloc_buffers()
+
+    def set_disk_streams(self, mm, file_base):
+        """الخبراء يبقون على القرص (mmap لملف .arc) — تُقرأ مصفوفة الخبير النشط فقط."""
+        self._mm = mm
+        self._file_base = int(file_base)
+        self.cpu_comp = None
+        self._alloc_buffers()
+
     def _unpack(self, meta):
         s_off, s_size = int(meta["stream_off"]), int(meta["stream_size"])
         r_off, r_size = int(meta["rmax_off"]), int(meta["rmax_size"])
         sb = self._stream_buf[:s_size]
-        sb.copy_(self.cpu_comp[s_off:s_off + s_size])
         rb = self._rmax_buf[: r_size // 4]
-        rb.copy_(self.cpu_comp[r_off:r_off + r_size].view(torch.float32))
+        if self._mm is not None:
+            base = self._file_base
+            s_np = np.frombuffer(self._mm, dtype=np.uint8, count=s_size, offset=base + s_off)
+            r_np = np.frombuffer(self._mm, dtype=np.uint8, count=r_size, offset=base + r_off)
+            sb.copy_(torch.from_numpy(s_np.copy()))
+            rb.copy_(torch.from_numpy(r_np.copy()).view(torch.float32))
+        else:
+            sb.copy_(self.cpu_comp[s_off:s_off + s_size])
+            rb.copy_(self.cpu_comp[r_off:r_off + r_size].view(torch.float32))
         out_dim, in_dim = int(meta["shape"][0]), int(meta["shape"][1])
         w = self._scratch[: out_dim * in_dim].view(out_dim, in_dim)
         self.ops.unpacker.unpack_into_f16_tile(
@@ -1184,7 +1437,7 @@ class ArcMoEExperts(torch.nn.Module):
     def forward(self, hidden_states, top_k_index, top_k_weights):
         final_hidden_states = torch.zeros_like(hidden_states)
         with torch.no_grad():
-            expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts)
+            expert_mask = torch.nn.functional.one_hot(top_k_index, num_classes=self.num_experts + 1)
             expert_mask = expert_mask.permute(2, 1, 0)
             expert_hit = torch.greater(expert_mask.sum(dim=(-1, -2)), 0).nonzero()
         self.stats["calls"] += 1
@@ -1203,6 +1456,56 @@ class ArcMoEExperts(torch.nn.Module):
             current_hidden_states = current_hidden_states * top_k_weights[token_idx, top_k_pos, None]
             final_hidden_states.index_add_(0, token_idx, current_hidden_states.to(final_hidden_states.dtype))
         return final_hidden_states
+
+
+class ArcLookupEmbedding(torch.nn.Module):
+    """جدول lookup ضخم Q8 (مثل PLE/n-gram embeddings في Qwen4) في رام الجهاز أو mmap على SSD.
+
+    - `self.weight` موتر وهمي صغير على الجهاز المطلوب حتى يُبقي كود النموذج (Qwen4) الـids على
+      الـGPU (هو يفحص `ngram_embedding.weight.device`).
+    - forward(ids) يجلب الصفوف المطلوبة فقط ويفك Q8 إلى fp16 على نفس جهاز ids.
+    """
+
+    def __init__(self, num_embeddings, embedding_dim, device, store="ram"):
+        super().__init__()
+        self.num_embeddings = int(num_embeddings)
+        self.embedding_dim = int(embedding_dim)
+        self.store = store
+        self.weight = torch.empty(0, 0, dtype=torch.float16, device=device)
+        self._q_cpu = None
+        self._s_cpu = None
+        self._mm = None
+        self._np_q = None
+        self._np_s = None
+
+    def set_ram(self, q_int8_cpu, scales_cpu):
+        self._q_cpu = q_int8_cpu
+        self._s_cpu = scales_cpu
+
+    def set_mmap(self, mm, q_off, s_off):
+        self._mm = mm
+        n = self.num_embeddings
+        d = self.embedding_dim
+        self._np_q = np.frombuffer(mm, dtype=np.int8, count=n * d, offset=int(q_off)).reshape(n, d)
+        self._np_s = np.frombuffer(mm, dtype=np.float32, count=n, offset=int(s_off))
+
+    def forward(self, ids):
+        dev = ids.device
+        flat = ids.reshape(-1)
+        if self._q_cpu is not None:
+            idx = flat.to("cpu", dtype=torch.long)
+            q = self._q_cpu.index_select(0, idx)
+            sc = self._s_cpu.index_select(0, idx)
+            q_gpu = q.to(device=dev, dtype=torch.float32)
+            s_gpu = sc.to(device=dev, dtype=torch.float32)
+        else:
+            idx_np = flat.detach().to("cpu").numpy().astype(np.int64, copy=False)
+            q_np = self._np_q[idx_np]
+            s_np = self._np_s[idx_np]
+            q_gpu = torch.from_numpy(np.ascontiguousarray(q_np)).to(device=dev, dtype=torch.float32)
+            s_gpu = torch.from_numpy(np.ascontiguousarray(s_np)).to(device=dev, dtype=torch.float32)
+        out = (q_gpu * s_gpu.unsqueeze(-1)).to(dtype=torch.float16)
+        return out.reshape(*ids.shape, self.embedding_dim)
 
 
 def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_stats=False):
@@ -1341,13 +1644,20 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
 
 
 def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, return_stats=False,
-                   cpu_modules=None):
+                   cpu_modules=None, expert_store=None, lookup_store=None):
     """يحمل ملف .arc بنواة Fused Arc-MatMul: لا تُخصص أوزان fp16 خطية في VRAM.
 
     الطبقات الخطية تُستبدل بوحدات ArcLinear تحمل views من المنطقة المضغوطة في ذاكرة
     الـGPU، والفك يحدث على الطاير داخل الذاكرة المشتركة أثناء الضرب.
+    expert_store: "ram" (افتراضي) تيارات الخبراء المضغوطة في رام الجهاز، أو "disk"
+        (أو ARC_EXPERT_STORE=disk) لقراءتها من ملف .arc بـ mmap — للـMoE الضخمة على رام صغيرة.
+    lookup_store: "auto" | "ram" | "disk" (أو ARC_LOOKUP_STORE) لجداول lookup (PLE/n-gram).
     يعيد (model, tokenizer, stats) أو (model, tokenizer) أو مع return_stats.
     """
+    if expert_store is None:
+        expert_store = os.environ.get("ARC_EXPERT_STORE", "ram")
+    if lookup_store is None:
+        lookup_store = os.environ.get("ARC_LOOKUP_STORE", "auto")
     if numba_cuda_ok():
         from arc_fused_gpu import ArcFusedOps, ArcLinear
         LMHeadLinear = ArcLinear
@@ -1371,6 +1681,12 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
             raise ValueError(f"Unsupported .arc version: {header.get('version')}")
         payload_start = fh.tell()
         payload_bias = _payload_bias(payload_start, header)
+        _mm_holder = {"mm": None}
+
+        def _get_mm():
+            if _mm_holder["mm"] is None:
+                _mm_holder["mm"] = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            return _mm_holder["mm"]
 
         # 1) بناء هيكل النموذج على meta ثم استبدال الطبقات الخطية قبل تخصيص ذاكرة GPU
         t0 = time.perf_counter()
@@ -1457,6 +1773,22 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
             pname, _, ch = mod_name.rpartition(".")
             parent = model.get_submodule(pname) if pname else model
             setattr(parent, ch, torch.nn.Identity())
+        # جداول lookup (PLE/n-gram) تُستبدل قبل to_empty لمنع تخصيص جدول fp16 ضخم (41GB لـQwen4)
+        lt_hdr = header.get("lookup_tables") or {}
+        lookup_mods = []
+        if lt_hdr:
+            _lt_total = sum(int(m["q_size"]) + int(m["s_size"]) for m in lt_hdr.values())
+            for key, meta in lt_hdr.items():
+                mod_name = key.rsplit(".", 1)[0]
+                pname, _, ch = mod_name.rpartition(".")
+                parent = model.get_submodule(pname) if pname else model
+                store = lookup_store
+                if store == "auto":
+                    store = "ram" if _lt_total <= 4 * (1 << 30) else "disk"
+                new_lt = ArcLookupEmbedding(int(meta["shape"][0]), int(meta["shape"][1]),
+                                            device, store=store)
+                setattr(parent, ch, new_lt)
+                lookup_mods.append((key, new_lt, meta, store))
         t0 = time.perf_counter()
         model.to_empty(device=device)
         stats["to_empty_s"] = time.perf_counter() - t0
@@ -1467,6 +1799,21 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
         t0 = time.perf_counter()
         _load_quant_embed(model, header, fh, payload_bias, device)
         stats["qembed_s"] = time.perf_counter() - t0
+        for key, mod_lt, meta, store in lookup_mods:
+            if store == "ram":
+                n, d = int(meta["shape"][0]), int(meta["shape"][1])
+                q_t = torch.empty((n, d), dtype=torch.int8)
+                _read_exact(fh, payload_bias + int(meta["q_off"]), q_t.numpy().view(np.uint8))
+                s_t = torch.empty(n, dtype=torch.float32)
+                _read_exact(fh, payload_bias + int(meta["s_off"]), s_t.numpy().view(np.uint8))
+                mod_lt.set_ram(q_t, s_t)
+                del q_t, s_t
+            else:
+                mod_lt.set_mmap(_get_mm(), payload_bias + int(meta["q_off"]),
+                                payload_bias + int(meta["s_off"]))
+        if lookup_mods:
+            stats["lookup_tables"] = len(lookup_mods)
+            stats["lookup_store"] = lookup_mods[0][3]
         if cpu_modules:
             # إبقاء وحدات ثقيلة (مثل embed_tokens/lm_head في 9B) على الـCPU لتوفير VRAM
             all_mods = dict(model.named_modules())
@@ -1485,7 +1832,12 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
         # 2) نقل/فك تيارات الأكواد المضغوطة (Zstd → GPU للطبقات الخطية، RAM لمصفوفات الخبراء)
         t0 = time.perf_counter()
         comp_bytes = header["compressed_bytes"]
-        gpu_comp, cpu_comp, _pb = _load_comp_streams(fh, payload_start, header, device)
+        disk_experts = (expert_store == "disk") and bool(arc_expert_mods)
+        if disk_experts and header.get("zstd"):
+            raise ValueError("ARC_EXPERT_STORE=disk requires a .arc packed without --zstd")
+        gpu_comp, cpu_comp, _pb = _load_comp_streams(
+            fh, payload_start, header, device, load_experts=not disk_experts
+        )
         for layer in header["layers"]:
             s_off, s_size = layer["stream_off"], layer["stream_size"]
             r_off, r_size = layer["rmax_off"], layer["rmax_size"]
@@ -1493,10 +1845,18 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
                 gpu_comp[s_off:s_off + s_size],
                 gpu_comp[r_off:r_off + r_size].view(torch.float32),
             )
-        for m in arc_expert_mods:
-            m.set_streams(cpu_comp)
+        if disk_experts:
+            _expert_file_base = _pb + int(comp_bytes)
+            _mm = _get_mm()
+            for m in arc_expert_mods:
+                m.set_disk_streams(_mm, _expert_file_base)
+            cpu_comp = None
+        else:
+            for m in arc_expert_mods:
+                m.set_streams(cpu_comp)
         stats["comp_stream_s"] = time.perf_counter() - t0
         stats["expert_cpu_bytes"] = int(cpu_comp.numel()) if cpu_comp is not None else 0
+        stats["expert_store"] = "disk" if disk_experts else "ram"
 
         # 3) نسخ الأوزان غير المضغوطة فقط (embed/norm/bias + rotary buffers)
         t0 = time.perf_counter()
@@ -1604,6 +1964,9 @@ def main():
     p_pack.add_argument("--zstd", action="store_true",
                         help="Compress code streams with Zstd (streaming mode)")
     p_pack.add_argument("--zstd-level", type=int, default=3)
+    p_pack.add_argument("--stream-shards", action="store_true",
+                        help="Download safetensors shards from HF on demand and delete each after "
+                             "packing (for huge checkpoints, e.g. Qwen4-35B-A3B ~113GB BF16)")
 
     p_chat = sub.add_parser("chat", help="Load .arc and chat")
     p_chat.add_argument("--arc", required=True)
@@ -1647,6 +2010,7 @@ def main():
                 compress_experts=not args.no_experts,
                 zstd_compress=args.zstd,
                 zstd_level=args.zstd_level,
+                stream_shards=args.stream_shards,
             )
         else:
             print(f"Loading {args.model} (fp32 CPU) ...")

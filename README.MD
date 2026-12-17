@@ -92,10 +92,31 @@ arc pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
 | `--local-files-only` | use the local Hugging Face cache (offline) |
 | `--zstd` / `--zstd-level N` | Zstd-compress code streams (used for MoE) |
 | `--no-experts` | do not compress 3D expert tensors in MoE models |
+| `--stream-shards` | download each safetensors shard from Hugging Face on demand and delete it right after packing (for huge checkpoints that do not fit on disk, e.g. Qwen4-35B-A3B ~113 GB BF16) |
 | `--no-streaming` | load the whole model in RAM first (needs ~2x model size RAM) |
 
 Notes:
 - MoE models (Qwen1.5-MoE etc.) are detected automatically: 3D expert tensors are compressed per expert and loaded on demand (see `arc_moe.py`).
+- **Huge MoE models with lookup tables (Qwen4-35B-A3B and similar):** the packer supports
+  - *fused 3D experts* (`gate_up_proj` / `down_proj` of shape `[num_experts, …]`, no per-expert `.weight` keys) — compressed per expert into the normal expert region;
+  - *lookup tables* (`ngram_embedding` / `lookup_table`, e.g. Qwen4's PLE n-gram table) — stored separately in the header's `lookup_tables` section as per-row Q8 (`int8` rows + `float32` scales) instead of being loaded as a regular embedding;
+  - *shard-by-shard packing* with `--stream-shards` (download → pack → delete each shard; the HF cache only keeps `config.json`/tokenizer files);
+  - tokenizer loading with `trust_remote_code=True` (required by Qwen4's `Qwen4Tokenizer`).
+  At load time the big tables can be kept off the GPU/RAM:
+  ```bash
+  # expert streams: ram (default, fastest) | disk (mmap the .arc file, only the active expert is read)
+  ARC_EXPERT_STORE=disk arc chat --arc Qwen4-35B-A3B-arc.arc --prompt "Hello"
+  # lookup tables: auto (default: ram if <= 4 GiB, else disk mmap) | ram | disk
+  ARC_LOOKUP_STORE=disk arc serve --arc Qwen4-35B-A3B-arc.arc --port 8092
+  ```
+  (`expert_store=` / `lookup_store=` arguments of `load_arc_fused()` do the same in Python.)
+  `ARC_EXPERT_STORE=disk` requires a `.arc` packed **without** `--zstd` (zstd-compressed streams need the whole expert region in RAM to decompress).
+  For Qwen4-35B-A3B (~35B active LM + ~20B n-gram table, 56.8B BF16 params): install transformers from `main` first (`pip install git+https://github.com/huggingface/transformers.git`), then
+  ```bash
+  arc pack --model Qwen/Qwen4-35B-A3B --out Qwen4-35B-A3B-arc.arc \
+    --r-bits 6 --compress-lm-head --quant-embed --stream-shards
+  ```
+  needs ~37 GB RAM during packing (Colab Pro High-RAM ~51 GB or Kaggle ~29 GB with the expert streams on disk via mmap), and the resulting `.arc` is ~40 GB. Free Colab (12.7 GB RAM) is not enough for the pack step.
 - The output is a single portable `.arc` file; nothing else is needed to run it.
 - Check the result with the evaluation script:
   ```bash
@@ -248,8 +269,8 @@ Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab:
 
 - Output on the cloud disk: `arc_work/<Model>-arc.arc`, `report_<Model>.json`, `MODEL_CARD_<Model>.md`; uploaded repo: `https://huggingface.co/<user>/<Model>-arc`.
 - **Original 16-bit checkpoints only:** before downloading, the pipeline validates the repo via the Hugging Face API — it refuses repos with no `.safetensors`, repos containing `.gguf` files, a `quantization_config` in `config.json`, or `safetensors.parameters` dtypes outside `F16`/`BF16`/`F32` (so it fails fast instead of downloading a multi-GB quantized repo that `arc pack` could never use); it only accepts **FP16 / BF16 (or FP32) safetensors** such as `Qwen/Qwen3.5-4B`. After download it re-checks the local `.safetensors` headers. `--allow-non-16bit` overrides the check (not recommended).
-- Useful flags: `--skip-upload`, `--skip-eval`, `--skip-weight-err`, `--resume`, `--private`, `--r-bits 5|6`, `--extra-pack-args "--zstd"` (MoE), `--cleanup` (delete the downloaded HF model after packing).
-- What fits a free T4 (16 GB): Qwen3.5-0.8B / 2B / 4B / 9B and 14B-class dense models (~10 GB `.arc`); 27B (~19 GB `.arc`) does not fit.
+- Useful flags: `--skip-upload`, `--skip-eval`, `--skip-weight-err`, `--resume`, `--private`, `--r-bits 5|6`, `--extra-pack-args "--zstd"` (MoE), `--stream-shards` (shard-by-shard download+delete for huge checkpoints like `Qwen/Qwen4-35B-A3B`), `--cleanup` (delete the downloaded HF model after packing).
+- What fits a free T4 (16 GB): Qwen3.5-0.8B / 2B / 4B / 9B and 14B-class dense models (~10 GB `.arc`); 27B (~19 GB `.arc`) does not fit. Huge MoE models need Colab Pro High-RAM (or Kaggle with `ARC_EXPERT_STORE=disk` / `ARC_LOOKUP_STORE=disk` mmap offload); the pipeline's weight-error check is skipped in `--stream-shards` mode because the original tensors are deleted shard by shard.
 
 ---
 

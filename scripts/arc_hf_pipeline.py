@@ -153,10 +153,12 @@ def download_model(model_id, models_dir):
 # --------------------------------------------------------------------------
 # 2) Pack
 # --------------------------------------------------------------------------
-def pack_arc(model_dir, arc_path, r_bits=6, extra_args=""):
+def pack_arc(model_dir, arc_path, r_bits=6, extra_args="", stream_shards=False):
     cmd = [sys.executable, "-m", "arc_format", "pack",
-           "--model", model_dir, "--out", arc_path,
+           "--model", str(model_dir), "--out", str(arc_path),
            "--r-bits", str(r_bits), "--compress-lm-head", "--quant-embed"]
+    if stream_shards:
+        cmd += ["--stream-shards"]
     if extra_args:
         cmd += extra_args.split()
     t0 = time.perf_counter()
@@ -246,7 +248,10 @@ def weight_error(model_dir, arc_path, hdr, device):
 def _hidden_states(model, ids):
     inner = model.model
     lm = getattr(inner, "language_model", inner)
-    out = lm(input_ids=ids, use_cache=False)
+    try:
+        out = lm(input_ids=ids, use_cache=False)
+    except TypeError:
+        out = lm(input_ids=ids)
     hs = getattr(out, "last_hidden_state", None)
     if hs is None:
         hs = out[0]
@@ -442,7 +447,7 @@ LICENSE_NOTES = {
 
 def guess_license(base_model):
     m = base_model.lower()
-    if "qwen3.5" in m:
+    if "qwen3.5" in m or "qwen4" in m or "qwen3" in m:
         return "apache-2.0"
     if "qwen1.5-moe" in m or "sdxl" in m or "qwen2.5" in m:
         return "other"
@@ -532,25 +537,33 @@ def process_model(model_id, args):
     if not (args.skip_pack and arc_path.exists()):
         validate_original_model(model_id, allow_non_16bit=args.allow_non_16bit)
 
-    # 1) download
+    # 1) download (or fetch shards on demand when --stream-shards)
+    stream_shards = bool(getattr(args, "stream_shards", False))
+    if stream_shards:
+        report["flags"] = (report["flags"] + " --stream-shards").strip()
     model_dir = None
     if not (args.skip_pack and arc_path.exists()):
-        model_dir = download_model(model_id, models_dir)
-        dt = _local_safetensors_dtypes(model_dir)
-        report["safetensors_dtypes"] = sorted(dt)
-        bad = dt - ALLOWED_DTYPES
-        if bad or not (dt & {"F16", "BF16"}):
-            msg = f"[validate] local weights are not FP16/BF16: {sorted(dt)}"
-            if args.allow_non_16bit:
-                log(msg + " [allowed by --allow-non-16bit]")
-            else:
-                raise SystemExit(msg + " — refusing to compress a quantized checkpoint")
-        log(f"[validate] local safetensors dtypes={sorted(dt)}")
+        if stream_shards:
+            log("[download] skipped (--stream-shards: shards fetched on demand during packing)")
+        else:
+            model_dir = download_model(model_id, models_dir)
+            dt = _local_safetensors_dtypes(model_dir)
+            report["safetensors_dtypes"] = sorted(dt)
+            bad = dt - ALLOWED_DTYPES
+            if bad or not (dt & {"F16", "BF16"}):
+                msg = f"[validate] local weights are not FP16/BF16: {sorted(dt)}"
+                if args.allow_non_16bit:
+                    log(msg + " [allowed by --allow-non-16bit]")
+                else:
+                    raise SystemExit(msg + " — refusing to compress a quantized checkpoint")
+            log(f"[validate] local safetensors dtypes={sorted(dt)}")
     # 2) pack
     if arc_path.exists() and args.resume:
         log(f"[pack] resume: using existing {arc_path}")
     elif not args.skip_pack:
-        report["pack_s"] = pack_arc(model_dir, arc_path, args.r_bits, args.extra_pack_args)
+        report["pack_s"] = pack_arc(model_dir if model_dir is not None else model_id,
+                                    arc_path, args.r_bits, args.extra_pack_args,
+                                    stream_shards=stream_shards)
     if not arc_path.exists():
         raise SystemExit(f"missing {arc_path}")
     hdr = read_header(arc_path)
@@ -562,9 +575,11 @@ def process_model(model_id, args):
     report["license"] = args.license or guess_license(model_id)
     log(f"[info] file {report['file_bytes']/2**20:.1f} MiB | bits/w {report['bits_per_weight']:.3f} | license {report['license']}")
 
-    # 3) weight error (needs original safetensors)
+    # 3) weight error (needs original safetensors on disk)
     if not args.skip_weight_err and model_dir is not None:
         report["weight_err_pct"] = weight_error(model_dir, str(arc_path), hdr, args.device)
+    elif not args.skip_weight_err:
+        log("[weight_err] skipped (no local safetensors dir — stream-shards mode)")
 
     # 4) eval + bench
     if not args.skip_eval:
@@ -634,6 +649,9 @@ def main():
     ap.add_argument("--resume", action="store_true", help="reuse existing .arc if present")
     ap.add_argument("--private", action="store_true")
     ap.add_argument("--cleanup", action="store_true", help="delete downloaded HF model after packing")
+    ap.add_argument("--stream-shards", action="store_true",
+                    help="fetch safetensors shards from HF on demand and delete each after packing "
+                         "(for huge checkpoints like Qwen4-35B-A3B; skips local weight-error check)")
     ap.add_argument("--keep-model", action="store_true")
     args = ap.parse_args()
     args.workdir = args.work_dir or default_workdir()
