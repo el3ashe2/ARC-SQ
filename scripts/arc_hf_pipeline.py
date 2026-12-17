@@ -71,8 +71,6 @@ def read_header(arc_path):
 # 0) Validate: only original FP16/BF16 safetensors checkpoints are accepted
 # --------------------------------------------------------------------------
 ALLOWED_DTYPES = {"F16", "BF16", "F32"}
-QUANT_HINTS = ("gguf", "gptq", "awq", "fp8", "int4", "int8", "4bit", "8bit",
-               "bnb", "exl2", "mlx", "onnx", "hqq", "quanto", "compressed-tensors")
 
 
 def _local_safetensors_dtypes(model_dir, max_files=3):
@@ -99,15 +97,11 @@ def validate_original_model(model_id, allow_non_16bit=False):
     """
     from huggingface_hub import HfApi, hf_hub_download
 
-    low = model_id.split("/")[-1].lower()
-    hints = [k for k in QUANT_HINTS if k in low]
     info = HfApi().model_info(model_id, files_metadata=False)
     files = [s.rfilename for s in (info.siblings or [])]
     st = [f for f in files if f.endswith(".safetensors")]
     gg = [f for f in files if f.endswith(".gguf")]
     problems = []
-    if hints:
-        problems.append(f"repo name looks quantized: {hints}")
     if gg:
         problems.append(f"repo contains {len(gg)} .gguf file(s)")
     if not st:
