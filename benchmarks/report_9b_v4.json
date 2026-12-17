@@ -1,0 +1,38 @@
+{
+  "file_bytes": 6988090656,
+  "compressed_bytes": 5940698332,
+  "payload_bytes": 6987950675,
+  "n_layers": 359,
+  "n_linear_weights": 8386801664,
+  "bits_per_weight": 5.666711645274935,
+  "ratio_fp32": 5.647014000912241,
+  "ratio_fp16": 2.8235070004561207,
+  "packed_mib": 5665.49142074585,
+  "weight_err_pct": 5.7436684731748215,
+  "weight_err_time_s": 30.01323528587818,
+  "arc_ready_s": 33.13956713117659,
+  "arc_stats": {
+    "instantiate_s": 4.6634054416790605,
+    "scratch_bytes": 100663296,
+    "replace_s": 0.03208634443581104,
+    "to_empty_s": 0.041262902319431305,
+    "qembed_s": 4.8143091192469,
+    "model_create_s": 4.818661581724882,
+    "comp_stream_s": 21.48950762487948,
+    "nonlinear_s": 0.07021753862500191,
+    "tokenizer_s": 2.0203817896544933,
+    "tokenizer_total_s": 2.02056915871799,
+    "model_only_s": 31.117398015223444,
+    "total_s": 33.13799852319062,
+    "compressed_vram_bytes": 5940698332
+  },
+  "arc_vram_mib": 6968.1875,
+  "ppl_warmup_s": 2.612440907396376,
+  "ppl_arc": 12.394587629106631,
+  "ppl_arc_s": 4.3307925602421165,
+  "ans_arc": {
+    "Q1": "The capital of Egypt is **Cairo**.\n\nHere are two famous landmarks located there:\n\n1.  **The Pyramids of Giza**: While technically located on the Giza Plateau just on the outskirts of the city, these ancient tombs (including the Great Pyramid of Khufu) are the oldest of the ancient wonders of the world and are the most iconic symbol of Egypt.",
+    "Q2": "```python\nlambda s: s == s[::-1]\n```\n\nTo use it:\n```python\nis_palindrome = lambda s: s == s[::-1]\nprint(is_palindrome(\"racecar\"))  # True\nprint(is_palindrome(\"hello\"))    # False\n```",
+    "Q3": "The sky appears blue because Earth's atmosphere scatters shorter wavelengths of sunlight, such as blue and violet, more effectively than longer wavelengths like red. Although violet light is scattered even more strongly, our eyes are more sensitive to blue light, and some violet light is absorbed by the upper atmosphere, making blue the dominant color we perceive."
+  }
+}

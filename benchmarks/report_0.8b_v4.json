@@ -1,0 +1,38 @@
+{
+  "file_bytes": 882446820,
+  "compressed_bytes": 601698364,
+  "payload_bytes": 882357315,
+  "n_layers": 237,
+  "n_linear_weights": 849412096,
+  "bits_per_weight": 5.666962990835487,
+  "ratio_fp32": 5.646763540144843,
+  "ratio_fp16": 2.8233817700724213,
+  "packed_mib": 573.824275970459,
+  "weight_err_pct": 5.783707643033935,
+  "weight_err_time_s": 5.5143449027091265,
+  "arc_ready_s": 7.023394813761115,
+  "arc_stats": {
+    "instantiate_s": 4.637467980384827,
+    "scratch_bytes": 18874368,
+    "replace_s": 0.021036293357610703,
+    "to_empty_s": 0.02484913170337677,
+    "qembed_s": 0.23612339794635773,
+    "model_create_s": 0.23887864034622908,
+    "comp_stream_s": 0.2514886474236846,
+    "nonlinear_s": 0.019189092330634594,
+    "tokenizer_s": 1.8274081479758024,
+    "tokenizer_total_s": 1.827513569034636,
+    "model_only_s": 5.194373577833176,
+    "total_s": 7.021915055811405,
+    "compressed_vram_bytes": 601698364
+  },
+  "arc_vram_mib": 1070.1875,
+  "ppl_warmup_s": 0.906719527207315,
+  "ppl_arc": 26.00058833142939,
+  "ppl_arc_s": 1.2684418829157948,
+  "ans_arc": {
+    "Q1": "The capital of Egypt is **Cairo**.\n\nTwo famous landmarks in Cairo are:\n1.  **The Pyramids of Giza** (specifically the Great Pyramid of Khufu)\n2.  **The Cairo Citadel** (also known as the Citadel of the Holy Prophet Muhammad)",
+    "Q2": "```python\nreturn str(s).lower() == str(s)[::-1]\n```",
+    "Q3": "The sky appears blue because sunlight scattering off the Earth's atmosphere, with shorter wavelengths of blue light being scattered more effectively than longer wavelengths like red and orange."
+  }
+}

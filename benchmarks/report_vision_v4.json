@@ -1,0 +1,14 @@
+{
+  "model": "/home/pc/.cache/huggingface/hub/models--stabilityai--sdxl-turbo/snapshots/71153311d3dbb46851df1931d3ca6e939de83304",
+  "prompt": "a photo of a cat sitting on a windowsill, sunlight, high quality",
+  "seed": 42,
+  "steps": 4,
+  "weight_err_pct": 5.666815395768053,
+  "n_compressed_layers": 743,
+  "psnr_db": 22.753746886573396,
+  "ssim": 0.8722178872667725,
+  "comp_gen_time_s": 28.677075440995395,
+  "compress_time_s": 145.33996351901442,
+  "vram_comp_mib": 4406.1875,
+  "load_time_s": 3.953882660716772
+}
