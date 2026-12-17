@@ -6,6 +6,7 @@
 [![DOI](https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.35357518-2e8b57.svg)](https://doi.org/10.6084/m9.figshare.35357518)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![CUDA / Triton](https://img.shields.io/badge/CUDA-Triton-orange.svg)]()
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/el3ashe2/ARC-SQ/blob/main/notebooks/ARC_SQ_Colab.ipynb)
 
 **📄 Paper:** *ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization for Dense, MoE, and Diffusion Models* — Ahmed Aamer (2026) — **DOI: [10.6084/m9.figshare.35357518](https://doi.org/10.6084/m9.figshare.35357518)**
 
@@ -224,6 +225,31 @@ for chunk in stream:
 
 ---
 
+## ☁️ Convert, Benchmark & Publish on Colab / Kaggle (no local GPU or upload needed)
+
+`scripts/arc_hf_pipeline.py` does the whole pipeline **on the cloud machine** — downloads a Hugging Face model, packs it to `.arc`, measures Weight Err%, WikiText-2 perplexity, decode tok/s and VRAM, writes a model card, and uploads everything to Hugging Face Hub (so a slow local upload connection is never needed):
+
+```bash
+# on Colab (T4 16GB) or Kaggle (GPU T4, Internet on):
+git clone https://github.com/el3ashe2/ARC-SQ.git && cd ARC-SQ
+pip install -e ".[server,hub,moe]"
+export HF_TOKEN=hf_xxx        # write token from https://huggingface.co/settings/tokens
+
+python scripts/arc_hf_pipeline.py \
+  --model Qwen/Qwen3.5-4B --repo el3ashe2/Qwen3.5-4B-arc --hf-token $HF_TOKEN --cleanup
+
+# several models in one run:
+python scripts/arc_hf_pipeline.py --model Qwen/Qwen3.5-4B Qwen/Qwen3.5-2B --hf-user el3ashe2
+```
+
+Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab: set `MODELS`, add `HF_TOKEN` in Colab **Secrets**, run all cells. The same notebook works on Kaggle.
+
+- Output on the cloud disk: `arc_work/<Model>-arc.arc`, `report_<Model>.json`, `MODEL_CARD_<Model>.md`; uploaded repo: `https://huggingface.co/<user>/<Model>-arc`.
+- Useful flags: `--skip-upload`, `--skip-eval`, `--skip-weight-err`, `--resume`, `--private`, `--r-bits 5|6`, `--extra-pack-args "--zstd"` (MoE), `--cleanup` (delete the downloaded HF model after packing).
+- What fits a free T4 (16 GB): Qwen3.5-0.8B / 2B / 4B / 9B and 14B-class dense models (~10 GB `.arc`); 27B (~19 GB `.arc`) does not fit.
+
+---
+
 ## 📁 Repository Layout
 
 | Path | Description |
@@ -247,6 +273,9 @@ for chunk in stream:
 | `paper.tex` | LaTeX source of the ARC-SQ paper (DOI: 10.6084/m9.figshare.35357518) |
 | `benchmarks/` | Final JSON reports for v4 (0.8B, 9B, MoE, vision, entropy) |
 | `assets/` | Visual comparison images (`orig_img.png`, `arc_v4_img.png`) |
+| `scripts/arc_hf_pipeline.py` | Cloud pipeline: HF download → pack → Weight Err%/PPL/tok/s → HF Hub upload |
+| `notebooks/ARC_SQ_Colab.ipynb` | Colab / Kaggle notebook wrapper around the pipeline |
+| `wikitext2_test.txt` | WikiText-2 test split used for perplexity evaluation |
 | `CITATION.cff` | Citation metadata (author, DOI, license) for GitHub's "Cite this repository" |
 
 ---
