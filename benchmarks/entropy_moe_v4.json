@@ -3,13 +3,15 @@
   "num_layers": 193,
   "code_bits": 16,
   "weights_per_code": 3.0,
-  "entropy_bits_per_code": 6.959624673661923,
-  "entropy_bits_per_weight": 2.3198748912206413,
+  "entropy_bits_per_code": 15.704654980327788,
+  "entropy_bits_per_weight": 5.234884993442596,
   "current_size_bits_per_code": 16.0,
   "current_size_bits_per_weight": 5.333333333333333,
-  "savings_pct": 56.502345789612974,
-  "num_nonzero_codes": 65461,
-  "max_code": 528,
+  "coding_efficiency_pct": 98.15409362704868,
+  "savings_pct": 1.8459063729513225,
+  "num_nonzero_codes": 65532,
+  "top_code": 64528,
   "min_prob": 1.9425311219758474e-09,
-  "max_prob": 0.6179470640727398
+  "max_prob": 5.259791518974002e-05,
+  "note": "dense linear code streams of qwen1.5-moe-v4.arc (5+5+6 bits, r_bits=6), decompressed from the zstd frame"
 }

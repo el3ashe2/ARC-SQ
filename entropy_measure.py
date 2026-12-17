@@ -1,64 +1,124 @@
+"""Measure Shannon entropy of the 16-bit ARC code streams inside a .arc file.
 
-import json, struct, numpy as np, time
+Usage:
+  python entropy_measure.py --arc qwen1.5-moe-v4.arc [--out entropy.json]
 
-path = "/home/pc/arc_test/qwen1.5-moe-v4.arc"
-f = open(path, "rb")
-magic = f.read(8)
-hl = struct.unpack("<Q", f.read(8))[0]
-header = json.loads(f.read(hl).decode("utf-8"))
-payload_start = f.tell()
-comp_bytes = header["compressed_bytes"]
+Handles both plain payloads and Zstd-compressed payloads (`--zstd`), and only
+counts the code streams of the layers listed in the header (skipping padding).
+"""
+import argparse
+import bisect
+import json
+import struct
 
-hist = np.zeros(65536, dtype=np.int64)
-total_codes = 0
+import numpy as np
 
-t0 = time.time()
-for i, layer in enumerate(header["layers"]):
-    s_off = layer["stream_off"]
-    s_size = layer["stream_size"]
-    f.seek(payload_start + s_off)
-    raw = f.read(s_size)
-    arr = np.frombuffer(raw, dtype=np.uint8)
-    codes = arr.view(np.uint16) if arr.size % 2 == 0 else arr[:arr.size//2*2].view(np.uint16)
-    bc = np.bincount(codes.astype(np.int64), minlength=65536)
-    hist += bc
-    total_codes += len(codes)
-    if (i+1) % 20 == 0:
-        print(f"processed {i+1}/{len(header['layers'])} layers, {total_codes} codes, {time.time()-t0:.1f}s", flush=True)
 
-f.close()
-print(f"Total codes: {total_codes}")
+def measure(path, out_path=None):
+    f = open(path, "rb")
+    magic = f.read(8)
+    if magic != b"ARCFMT01":
+        raise SystemExit(f"not an .arc file: {path}")
+    (hl,) = struct.unpack("<Q", f.read(8))
+    header = json.loads(f.read(hl).decode("utf-8"))
+    payload_start = f.tell()
+    zstd_size = int(header.get("zstd_size", 0))
+    raw_total = int(header.get("raw_stream_total", 0))
 
-probs = hist / total_codes
-mask = probs > 0
-entropy_per_code = -np.sum(probs[mask] * np.log2(probs[mask]))
-weights_per_code = 3.0
-entropy_per_weight = entropy_per_code / weights_per_code
-savings_pct = (1.0 - (entropy_per_code / 16.0)) * 100
+    ranges = sorted(
+        (int(l["stream_off"]), int(l["stream_off"]) + int(l["stream_size"]))
+        for l in header["layers"]
+    )
+    starts = [r[0] for r in ranges]
+    ends = [r[1] for r in ranges]
+    total_bytes = sum(e - s for s, e in ranges)
 
-result = {
-    "total_codes": int(total_codes),
-    "num_layers": len(header["layers"]),
-    "code_bits": 16,
-    "weights_per_code": weights_per_code,
-    "entropy_bits_per_code": float(entropy_per_code),
-    "entropy_bits_per_weight": float(entropy_per_weight),
-    "current_size_bits_per_code": 16.0,
-    "current_size_bits_per_weight": 16.0/3.0,
-    "savings_pct": float(savings_pct),
-    "num_nonzero_codes": int(np.count_nonzero(hist)),
-    "max_code": int(np.argmax(hist)),
-    "min_prob": float(probs[mask].min()) if mask.any() else 0,
-    "max_prob": float(probs[mask].max()) if mask.any() else 0,
-}
+    hist = np.zeros(65536, dtype=np.int64)
+    total_codes = 0
+    CHUNK = 64 * 1024 * 1024
 
-import json as j
-with open("/home/pc/arc_test/entropy_moe_v4.json", "w") as out:
-    j.dump(result, out, indent=2)
+    def process(buf, base):
+        nonlocal total_codes, hist
+        lo, hi = base, base + len(buf)
+        i = bisect.bisect_right(ends, lo)
+        while i < len(ranges) and starts[i] < hi:
+            s, e = ranges[i]
+            a = max(s, lo) - base
+            b = min(e, hi) - base
+            sub = np.frombuffer(buf, dtype=np.uint8, count=b - a, offset=a)
+            if (s + a) % 2 == 1:
+                sub = sub[1:]
+            if sub.size % 2 == 1:
+                sub = sub[:-1]
+            if sub.size:
+                codes = sub.view(np.uint16)
+                hist += np.bincount(codes.astype(np.int64), minlength=65536)
+                total_codes += codes.size
+            i += 1
 
-print(f"\n=== Shannon Entropy Results ===")
-print(f"الحجم المحجوز حالياً   : 16.00 بت/متجه ({16.0/3:.2f} بت/وزن)")
-print(f"حد شانون الفعلي (H)  : {entropy_per_code:.2f} بت/متجه ({entropy_per_weight:.2f} بت/وزن)")
-print(f"المساحة القابلة للعصر: {savings_pct:.1f}% (بدون فقدان أي دقة!)")
-print(f"عدد الأكواد غير صفرية: {np.count_nonzero(hist)} / 65536")
-print(f"Results saved to /home/pc/arc_test/entropy_moe_v4.json")
+    if zstd_size > 0:
+        import zstandard as zstd
+        f.seek(payload_start)
+        with zstd.ZstdDecompressor().stream_reader(f, read_size=CHUNK) as reader:
+            base = 0
+            while True:
+                if raw_total and base >= raw_total:
+                    break
+                want = CHUNK if not raw_total else min(CHUNK, raw_total - base)
+                try:
+                    buf = reader.read(want)
+                except Exception:
+                    break  # trailing non-zstd payload after the frame
+                if not buf:
+                    break
+                process(buf, base)
+                base += len(buf)
+    else:
+        f.seek(payload_start)
+        base = 0
+        while True:
+            buf = f.read(CHUNK)
+            if not buf:
+                break
+            process(buf, base)
+            base += len(buf)
+    f.close()
+
+    probs = hist / max(total_codes, 1)
+    mask = probs > 0
+    H = float(-np.sum(probs[mask] * np.log2(probs[mask])))
+    res = {
+        "file": path,
+        "total_codes": int(total_codes),
+        "num_layers": len(header["layers"]),
+        "code_bits": 16,
+        "weights_per_code": 3.0,
+        "entropy_bits_per_code": H,
+        "entropy_bits_per_weight": H / 3.0,
+        "current_size_bits_per_code": 16.0,
+        "current_size_bits_per_weight": 16.0 / 3.0,
+        "coding_efficiency_pct": H / 16.0 * 100.0,
+        "savings_pct": (1.0 - H / 16.0) * 100.0,
+        "num_nonzero_codes": int(np.count_nonzero(hist)),
+        "top_code": int(np.argmax(hist)),
+        "min_prob": float(probs[mask].min()),
+        "max_prob": float(probs[mask].max()),
+        "stream_bytes": int(total_bytes),
+        "zstd": bool(zstd_size > 0),
+    }
+    if out_path:
+        json.dump(res, open(out_path, "w"), indent=2)
+    return res
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Shannon entropy of ARC code streams")
+    ap.add_argument("--arc", required=True)
+    ap.add_argument("--out", default=None)
+    args = ap.parse_args()
+    r = measure(args.arc, args.out)
+    print(json.dumps(r, indent=2))
+
+
+if __name__ == "__main__":
+    main()

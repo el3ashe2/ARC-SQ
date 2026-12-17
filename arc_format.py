@@ -19,6 +19,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import sys
 import os
 import re
 import shutil
@@ -1590,6 +1591,25 @@ def main():
     p_chat.add_argument("--legacy-unpack", action="store_true",
                         help="Use fp16 weight unpacking instead of fused Arc-MatMul")
 
+    p_serve = sub.add_parser("serve", help="Run the OpenAI-compatible HTTP server (arc_server.py)")
+    p_serve.add_argument("--arc", required=True)
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--port", type=int, default=8080)
+    p_serve.add_argument("--served-model-name", default=None)
+    p_serve.add_argument("--max-new-tokens", default="auto")
+    p_serve.add_argument("--idle-timeout", type=float, default=180.0)
+    p_serve.add_argument("--embed-cpu", action="store_true")
+    p_serve.add_argument("--thinking", action="store_true")
+    p_serve.add_argument("--no-graph", action="store_true")
+    p_serve.add_argument("--no-warmup", action="store_true")
+    p_serve.add_argument("--quiet", action="store_true")
+
+    p_pull = sub.add_parser("pull", help="Download a .arc model from Hugging Face Hub")
+    p_pull.add_argument("repo", help="Hugging Face repo id, e.g. el3ashe2/Qwen3.5-9B-arc")
+    p_pull.add_argument("--file", default=None, help="File name inside the repo (default: first *.arc)")
+    p_pull.add_argument("--out-dir", default=None,
+                        help="Destination directory (default: ~/.cache/arc-sq/models)")
+
     args = parser.parse_args()
     if args.cmd == "pack":
         if not args.no_streaming:
@@ -1638,6 +1658,33 @@ def main():
                 break
             reply = _chat_once(model, tokenizer, prompt, args.max_new_tokens, args.device)
             print(f"Arc> {reply}\n")
+    elif args.cmd == "serve":
+        argv = ["arc_server", "--arc", args.arc, "--host", args.host, "--port", str(args.port),
+                "--max-new-tokens", str(args.max_new_tokens), "--idle-timeout", str(args.idle_timeout)]
+        if args.served_model_name:
+            argv += ["--served-model-name", args.served_model_name]
+        for flag in ("embed_cpu", "thinking", "no_graph", "no_warmup", "quiet"):
+            if getattr(args, flag):
+                argv.append("--" + flag.replace("_", "-"))
+        import arc_server
+        sys.argv = argv
+        arc_server.main()
+    elif args.cmd == "pull":
+        try:
+            from huggingface_hub import HfApi, hf_hub_download
+        except ImportError:
+            raise SystemExit("pip install huggingface_hub  # required for 'arc pull'")
+        fname = args.file
+        if not fname:
+            files = HfApi().list_repo_files(args.repo)
+            arcs = sorted((f for f in files if f.endswith(".arc")), key=lambda x: (len(x), x))
+            if not arcs:
+                raise SystemExit(f"no .arc file found in Hugging Face repo {args.repo!r}")
+            fname = arcs[0]
+        out_dir = args.out_dir or os.path.join(os.path.expanduser("~"), ".cache", "arc-sq", "models")
+        os.makedirs(out_dir, exist_ok=True)
+        path = hf_hub_download(repo_id=args.repo, filename=fname, local_dir=out_dir)
+        print(path)
 
 
 if __name__ == "__main__":

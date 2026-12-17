@@ -1,0 +1,90 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage{geometry}
+\geometry{margin=1in}
+
+\title{\textbf{ARC-SQ: Calibration-Free 3D Analytical Spherical Vector Quantization for Dense, MoE, and Diffusion Models}}
+\author{Ahmed Aamer: Independent AI Systems Researcher}
+\date{December 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Post-training quantization (PTQ) methods for large neural networks typically rely on scalar uniform/non-uniform grids, heavy calibration datasets (e.g., GPTQ, AWQ), or high-dimensional lookup codebooks (e.g., AQLM, QuIP\#). In this work, we introduce \textbf{ARC-SQ (Analytical Geodesic Spherical Vector Quantization)}, a closed-form, zero-calibration, codebook-free vector quantization method. ARC-SQ groups every three channel-aligned weights into a 3D vector $\mathbf{v} = (x, y, z) \in \mathbb{R}^3$ and projects them onto a unit sphere parameterized analytically via a continuous geodesic arc thread ($\cos\phi \in [-1, 1]$), an azimuth angle ($\theta \in [-\pi, \pi]$), and a block-scaled Euclidean radius ($R$). Using a pure 16-bit representation (\texttt{5+5+6} bits per triple, $5.67$ bits/weight including block scales) paired with custom split-K Triton kernels and CUDA Graph execution, ARC-SQ achieves $\sim 5.67\%\text{--}5.78\%$ relative weight reconstruction error across Dense LLMs (\texttt{Qwen3.5-9B}), Mixture-of-Experts (\texttt{Qwen1.5-MoE-A2.7B}), and Diffusion UNets (\texttt{SDXL-Turbo}). On an NVIDIA RTX 2070 (8GB), ARC-SQ runs \texttt{Qwen3.5-9B} at \textbf{29.89--33.3 tokens/sec} inside 6.9 GB VRAM while matching \texttt{GGUF Q5\_K\_M} on zero-shot reasoning benchmarks (\texttt{AI2 ARC}, \texttt{MMLU}).
+\end{abstract}
+
+\section{Introduction}
+Deploying modern foundation models on consumer GPUs (e.g., 8GB VRAM) requires aggressive memory compression without sacrificing reasoning fidelity. While 4-bit scalar quantization (such as NF4) introduces noticeable perplexity and reasoning degradation, 5-bit super-block formats (such as \texttt{GGUF Q5\_K\_M}) require complex multi-level scales and heuristics. We propose \textbf{ARC-SQ}, an analytical 3D spherical representation that captures inter-weight correlations along output channels without requiring calibration data, Hessian approximations, or memory-bound codebook searches during compression.
+
+\section{Methodology: Analytical 3D Spherical Quantization}
+\subsection{Channel-Aligned Triple Grouping}
+In neural networks, outlier activations frequently align along specific channels. Grouping weights row-wise mixes outlier channels with near-zero weights, inflating the vector radius and degrading precision. ARC-SQ extracts weights in column-major order ($\mathbf{W}^T$) and partitions every three consecutive weights within the same channel into a 3D vector $\mathbf{v}_i = (x_i, y_i, z_i)$.
+
+\subsection{Closed-Form Geodesic Parameterization}
+For each vector $\mathbf{v} = (x, y, z)$, we compute its Euclidean norm $R = \sqrt{x^2 + y^2 + z^2}$. Rather than storing pole bits separately, we parameterize elevation via the continuous geodesic arc projection $\cos\phi = z / R \in [-1, 1]$, where the sign naturally encodes the northern or southern hemisphere, and uniform partitioning in $\cos\phi$ guarantees equal-area surface cells without polar crowding:
+\begin{align}
+    q_{\text{arc}} &= \text{clip}\left(\left\lfloor (1 - \cos\phi) \cdot 16 \right\rfloor, 0, 31\right) \quad \text{(5 bits)} \\
+    q_{\theta} &= \text{clip}\left(\left\lfloor \frac{\text{atan2}(y, x) + \pi}{2\pi} \cdot 32 \right\rfloor, 0, 31\right) \quad \text{(5 bits)} \\
+    q_{R} &= \text{clip}\left(\text{round}\left(\frac{R}{S_g} \cdot 63\right), 0, 63\right) \quad \text{(6 bits)}
+\end{align}
+where $S_g = \max_{j \in g} R_j$ is the block scale shared across a group of $g=32$ vectors (96 weights) and stored as FP32. Packing $(q_{\text{arc}}, q_{\theta}, q_{R})$ into a single aligned \texttt{uint16} word yields $5.33$ bits/weight (plus $0.33$ bits/weight for the FP32 block scale, $5.67$ bits/weight total). Dequantization reconstructs $(x, y, z)$ using two 32-entry L1-resident trigonometric lookup tables ($\phi_{32}, \theta_{32}$).
+
+\section{System Architecture \& GPU Kernels}
+We implement the \texttt{.arc} binary container format and a fused inference engine featuring:
+\begin{itemize}
+    \item \textbf{Split-K Fused Triton GEMV:} Unpacks 16-bit spherical codes directly in registers and accumulates dot products in FP32 without materializing FP16 weight matrices in VRAM.
+    \item \textbf{Direct MoE Expert Indexing:} Stores 3D expert tensors indexed by $(\text{Layer\_ID}, \text{Expert\_ID})$, decoding only active Top-$K$ experts per token.
+    \item \textbf{CUDA Graph + StaticCache:} Eliminates Python dispatch overhead during autoregressive decoding.
+\end{itemize}
+
+\section{Experimental Results}
+All experiments were conducted on an NVIDIA RTX 2070 (8GB VRAM) without any calibration data or fine-tuning.
+
+\begin{table}[h]
+\centering
+\caption{Cross-Architecture Compression Performance of ARC-SQ v4 (\texttt{5+5+6} bits)}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Model Architecture} & \textbf{Orig (BF16)} & \textbf{ARC v4 Size} & \textbf{Weight Err\%} & \textbf{Key Quality Metric} \\
+\midrule
+Qwen3.5-0.8B (Dense) & $\sim 1.75$ GiB & $841.6$ MiB & $5.78\%$ & PPL: $26.00$ (Orig: $25.01$) \\
+Qwen3.5-9B (Dense) & $\sim 18.80$ GiB & $6.51$ GiB & $5.74\%$ & PPL: $12.39$ / $\sim 30\text{--}33$ tok/s \\
+Qwen1.5-MoE-A2.7B (MoE) & $\sim 24.50$ GiB & $9.26$ GiB & $5.69\%$ & PPL: $13.61$ ($2.22$ GiB VRAM) \\
+SDXL-Turbo (Diffusion UNet) & $\sim 6.90$ GiB & $4.30$ GiB VRAM & $5.67\%$ & PSNR: $22.75$ dB / SSIM: $0.872$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\caption{Zero-Shot Reasoning \& Iso-Bit Comparison against GGUF \texttt{Q5\_K\_M}}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Benchmark} & \textbf{0.8B ARC} & \textbf{0.8B Q5\_K\_M} & \textbf{9B ARC} & \textbf{9B Q5\_K\_M} \\
+\midrule
+AI2 ARC-Combined & \textbf{48.22\%} & 47.76\% & 66.63\% & \textbf{66.97\%} \\
+ARC-Easy & \textbf{57.19\%} & 55.96\% & --- & --- \\
+MMLU (Validation) & \textbf{31.52\%} & 31.20\% & --- & --- \\
+TruthfulQA & 25.70\% & \textbf{26.07\%} & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Information-Theoretic Analysis}
+Measuring Shannon entropy $H(X) = -\sum P(x_i)\log_2 P(x_i)$ across the $514.8\text{M}$ codes of the dense linear streams in \texttt{Qwen1.5-MoE} (193 layers, 16-bit codes) yields $H \approx 15.70$ bits per code ($98.1\%$ coding efficiency, i.e. only $1.85\%$ theoretical headroom below 16 bits), confirming that the spherical parameterization distributes quantization levels near the information-theoretic limit (see \texttt{benchmarks/entropy\_moe\_v4.json} and \texttt{entropy\_measure.py}).
+
+\section{Limitations}
+All measurements were performed on a single NVIDIA RTX 2070 (8GB). Decoding is compute-bound by on-the-fly spherical dequantization rather than memory-bandwidth-bound, so peak throughput is below bandwidth-optimized 5-bit formats (e.g. \texttt{GGUF Q5\_K\_M}) despite comparable perplexity and size; the comparison in Table~2 is iso-bit in quality, not in speed. Zero-shot evaluation covers the tasks listed in Table~2 and was not run on the 9B model for every task.
+
+\section{Conclusion}
+ARC-SQ demonstrates that closed-form 3D spherical geometry provides a fast, calibration-free alternative to scalar and codebook quantization across text, MoE, and vision models on consumer GPUs.
+
+\section*{Code and Data Availability}
+Code, kernels, evaluation scripts and benchmark reports: \url{https://github.com/el3ashe2/ARC-SQ}. Paper DOI: \url{https://doi.org/10.6084/m9.figshare.35357518}.
+\end{document}

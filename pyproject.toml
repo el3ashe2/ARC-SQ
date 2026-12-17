@@ -1,0 +1,59 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "arc-sq"
+version = "4.0.0"
+description = "ARC-SQ: calibration-free 3D spherical vector quantization and fused Triton inference engine for LLMs, MoE, and diffusion models"
+readme = "README.MD"
+requires-python = ">=3.10"
+license = { text = "Apache-2.0" }
+authors = [{ name = "Ahmed Aamer" }]
+keywords = ["quantization", "vector-quantization", "llm-inference", "triton", "cuda", "moe", "diffusion"]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "License :: OSI Approved :: Apache Software License",
+    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    "torch>=2.1",
+    "transformers>=4.45",
+    "safetensors",
+    "numpy>=1.24",
+    "triton>=3.0",
+]
+
+[project.optional-dependencies]
+server = ["fastapi", "uvicorn"]
+moe = ["psutil", "zstandard"]
+eval = ["lm_eval", "huggingface_hub"]
+diffusion = ["diffusers", "Pillow"]
+hub = ["huggingface_hub"]
+all = ["fastapi", "uvicorn", "psutil", "zstandard", "huggingface_hub"]
+
+[project.urls]
+Homepage = "https://github.com/el3ashe2/ARC-SQ"
+Paper = "https://doi.org/10.6084/m9.figshare.35357518"
+
+[project.scripts]
+arc = "arc_format:main"
+arc-server = "arc_server:main"
+
+[tool.setuptools]
+py-modules = [
+    "arc_format",
+    "arc_lib",
+    "arc_fast",
+    "arc_fast_gpu",
+    "arc_fused_gpu",
+    "arc_triton_gpu",
+    "arc_torch_gpu",
+    "arc_fastgen",
+    "arc_server",
+    "arc_moe",
+    "arc_diffusion",
+    "entropy_measure",
+    "arc_eval",
+]
