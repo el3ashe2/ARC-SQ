@@ -362,6 +362,63 @@ def _reconstruct_buffer_value(model, cfg, key):
     raise RuntimeError(f"Cannot reconstruct non-persistent buffer {key}: {errs[:2]}")
 
 
+_ORIGINAL_DTYPES = {"F16", "BF16", "F32"}
+_QUANT_NAME_HINTS = ("gguf", "gptq", "awq", "fp8", "int4", "int8", "4bit", "8bit",
+                     "bnb", "exl2", "mlx", "onnx", "hqq", "quanto", "compressed-tensors")
+
+
+def _assert_original_16bit_checkpoint(src, max_shards=3):
+    """يرفض الحزم من نسخة مضغوطة/كمّية — لازم أوزان FP16/BF16/F32 الأصلية من safetensors.
+
+    (ARC-SQ يضغط الأوزان الأصلية؛ ضغط نسخة مضغوطة مسبقاً بلا معنى.)
+    يمكن التجاوز للتجارب فقط عبر ARC_ALLOW_NON_16BIT=1.
+    """
+    if os.environ.get("ARC_ALLOW_NON_16BIT") == "1":
+        return
+    src = Path(src)
+    problems = []
+    cfg_path = src / "config.json"
+    if cfg_path.exists():
+        try:
+            cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
+            if cfg.get("quantization_config"):
+                problems.append(f"config.json quantization_config={cfg.get('quantization_config')}")
+        except Exception:
+            pass
+    if list(src.glob("*.gguf")):
+        problems.append("checkpoint contains .gguf files")
+    shards = sorted(src.glob("*.safetensors"))[:max_shards]
+    if not shards:
+        problems.append("no .safetensors files")
+    dtypes = set()
+    for sh in shards:
+        try:
+            with open(sh, "rb") as f:
+                (hlen,) = struct.unpack("<Q", f.read(8))
+                hdr = json.loads(f.read(hlen).decode("utf-8"))
+            for k, v in hdr.items():
+                if k != "__metadata__" and isinstance(v, dict) and v.get("dtype"):
+                    dtypes.add(v["dtype"])
+        except Exception as e:
+            problems.append(f"cannot read header of {sh.name}: {e}")
+    if dtypes:
+        bad = dtypes - _ORIGINAL_DTYPES
+        if bad:
+            problems.append(f"non-16-bit dtypes: {sorted(bad)}")
+        if not (dtypes & {"F16", "BF16"}):
+            problems.append(f"no FP16/BF16 weights (found {sorted(dtypes)})")
+    low = src.name.lower()
+    hints = [k for k in _QUANT_NAME_HINTS if k in low]
+    if hints:
+        problems.append(f"model folder name looks quantized: {hints}")
+    if problems:
+        raise SystemExit(
+            "Refusing to pack a quantized/compressed checkpoint — ARC-SQ must start from "
+            "the original FP16/BF16 safetensors weights:\n  - " + "\n  - ".join(problems)
+            + "\n  (download e.g. Qwen/Qwen3.5-4B, not -FP8/-GPTQ-Int4/GGUF; "
+              "override with ARC_ALLOW_NON_16BIT=1)")
+
+
 def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                        local_files_only=False, verbose=True,
                        compress_lm_head=False, quant_embed=False, codes16=False,
@@ -381,6 +438,8 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
     src = Path(model_id)
     if not src.is_dir():
         src = Path(snapshot_download(model_id_str, local_files_only=local_files_only))
+
+    _assert_original_16bit_checkpoint(src)
 
     cfg = AutoConfig.from_pretrained(str(src), local_files_only=True)
     if hasattr(cfg, "_name_or_path"):

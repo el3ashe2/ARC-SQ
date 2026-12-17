@@ -65,7 +65,9 @@ Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8`
 
 ### 1. Convert a Hugging Face model to `.arc`
 
-`arc pack` (same as `python arc_format.py pack`) streams the safetensors shards directly into a single `.arc` file (model + tokenizer), so you do not need to load the full model in RAM:
+`arc pack` (same as `python arc_format.py pack`) streams the safetensors shards directly into a single `.arc` file (model + tokenizer), so you do not need to load the full model in RAM.
+
+> **Input requirement — original 16-bit checkpoints only.** ARC-SQ is a *lossless-format* compression of the original weights, so it must always start from the **original FP16 / BF16 (or FP32) safetensors** checkpoint published by the model author (e.g. `Qwen/Qwen3.5-4B`, `Qwen/Qwen3.5-9B`). **Never** run it on an already-compressed repo (GGUF, GPTQ, AWQ, FP8, INT4/INT8, bitsandbytes, compressed-tensors, …): you would be re-compressing quantization noise and the result is meaningless. `scripts/arc_hf_pipeline.py` enforces this automatically (see below), and `arc pack` itself also refuses any checkpoint whose safetensors header dtypes are not `F16`/`BF16`/`F32`, or whose `config.json` has a `quantization_config` (override for experiments only: `ARC_ALLOW_NON_16BIT=1`).
 
 ```bash
 # Qwen3.5-9B — exact recipe behind the 6.51 GiB / 12.39 PPL row above (~9 min, ~20 GB disk for the HF download)
@@ -245,6 +247,7 @@ python scripts/arc_hf_pipeline.py --model Qwen/Qwen3.5-4B Qwen/Qwen3.5-2B --hf-u
 Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab: set `MODELS`, add `HF_TOKEN` in Colab **Secrets**, run all cells. The same notebook works on Kaggle.
 
 - Output on the cloud disk: `arc_work/<Model>-arc.arc`, `report_<Model>.json`, `MODEL_CARD_<Model>.md`; uploaded repo: `https://huggingface.co/<user>/<Model>-arc`.
+- **Original 16-bit checkpoints only:** before downloading, the pipeline validates the repo — it rejects quantized repos (by name hints like `gguf` / `gptq` / `awq` / `fp8` / `int4` / `int8` / `4bit` / `8bit` / `bnb` / `exl2` / `mlx`, `.gguf` files, `quantization_config` in `config.json`, and Hugging Face `safetensors.parameters` dtypes) and only accepts **FP16 / BF16 (or FP32) safetensors** such as `Qwen/Qwen3.5-4B`. After download it re-checks the local `.safetensors` headers. `--allow-non-16bit` overrides the check (not recommended).
 - Useful flags: `--skip-upload`, `--skip-eval`, `--skip-weight-err`, `--resume`, `--private`, `--r-bits 5|6`, `--extra-pack-args "--zstd"` (MoE), `--cleanup` (delete the downloaded HF model after packing).
 - What fits a free T4 (16 GB): Qwen3.5-0.8B / 2B / 4B / 9B and 14B-class dense models (~10 GB `.arc`); 27B (~19 GB `.arc`) does not fit.
 

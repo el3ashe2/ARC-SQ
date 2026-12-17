@@ -516,6 +516,8 @@ def upload_all(repo, token, files, card_text, workdir, private=False):
 # --------------------------------------------------------------------------
 def process_model(model_id, args):
     import torch
+    if getattr(args, "hf_token", None):
+        os.environ.setdefault("HF_TOKEN", args.hf_token)
     workdir = Path(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     models_dir = workdir / "models"
