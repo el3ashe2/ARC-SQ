@@ -16,7 +16,15 @@
 - **5-bit Azimuth Angle** ($\theta \in [-\pi, \pi]$)
 - **6-bit Block Radius** ($R$, scaled per 32-vector block)
 
-Packed into a pure **16-bit (`uint16`)** aligned format ($\approx 5.33\text{ bits/weight}$), ARC-SQ achieves **98.1% Shannon coding efficiency** ($H \approx 15.7\text{ bits}$ out of $16$) with **zero calibration data** and **zero training**.
+Packed into a pure **16-bit (`uint16`)** aligned format (5.33 bits/weight for the 3-weight code stream; **5.67 bits/weight** including per-32-vector block radii, measured as 5.667 bits per compressed linear weight), ARC-SQ achieves **98.1% Shannon coding efficiency** on measured code streams ($H \approx 15.7\text{ bits}$ out of $16$) with **zero calibration data** and **zero training**.
+
+---
+
+## 🎥 Demo Video
+
+ARC-SQ V4 on Qwen3.5-0.8B (RTX 2070 8GB):
+
+https://github.com/user-attachments/assets/217cba40-8cb5-4da3-978b-b7a666120c38
 
 ---
 
@@ -24,12 +32,14 @@ Packed into a pure **16-bit (`uint16`)** aligned format ($\approx 5.33\text{ bit
 
 ### 1. Cross-Architecture Results (`ARC v4`)
 
-| Model | Type | Original (BF16) | ARC v4 Size | Weight Err% | Quality / Speed |
+| Model | Type | Original Size / VRAM | ARC v4 Size / VRAM | Weight Err% | Quality / Speed |
 | :--- | :---: | :---: | :---: | :---: | :--- |
-| **Qwen3.5-0.8B** | Dense LLM | ~1.75 GiB | **841.6 MiB** | **5.78%** | PPL `26.00` • **89.9 tok/s** |
-| **Qwen3.5-9B** | Dense LLM | ~18.80 GiB | **6.51 GiB** | **5.74%** | PPL `12.39` • **29.9–33.3 tok/s** (6.9 GB VRAM) |
-| **Qwen1.5-MoE-A2.7B** | MoE (14.3B) | ~24.50 GiB | **9.26 GiB** | **5.69%** | PPL `13.61` • **2.22 GiB VRAM** (Direct Top-K) |
-| **SDXL-Turbo** | Diffusion UNet | ~6.90 GiB | **4.30 GiB VRAM** | **5.67%** | PSNR `22.75 dB` • SSIM `0.872` |
+| **Qwen3.5-0.8B** | Dense LLM | ~1.65 GiB | **841.6 MiB** | **5.78%** | PPL `26.00` • **136.1 tok/s decode** (67.4 end-to-end) |
+| **Qwen3.5-9B** | Dense LLM | ~18.0 GiB | **6.51 GiB** | **5.74%** | PPL `12.39` • **32.8 tok/s decode** (~6.9 GiB VRAM) |
+| **Qwen1.5-MoE-A2.7B** | MoE (14.3B) | ~26.68 GiB | **9.26 GiB** | **5.69%** | PPL `13.61` • **2.22 GiB VRAM** (Direct Top-K) |
+| **SDXL-Turbo** | Diffusion UNet | ~6.90 GiB VRAM | **4.30 GiB VRAM** | **5.67%** | PSNR `22.75 dB` • SSIM `0.872` |
+
+> Sizes are complete model files excluding `.cache` (SDXL-Turbo is FP16 and reports VRAM). Weight Err% and PPL match stored `benchmarks/*.json`; only the 0.8B row was re-run in the 2026-12-18 audit. Speed is steady-state decode-only tok/s: 0.8B CUDA-Graph fastgen mean 136.1 tok/s (67.4 tok/s end-to-end; 8.8 tok/s eager); the 9B value is from the previous v4 benchmark.
 
 ### 2. Zero-Shot Reasoning vs. GGUF `Q5_K_M`
 
@@ -38,6 +48,8 @@ Packed into a pure **16-bit (`uint16`)** aligned format ($\approx 5.33\text{ bit
 | **AI2 ARC-Combined** | **48.22%** | 47.76% | 66.63% | **66.97%** |
 | **ARC-Easy** | **57.19%** | 55.96% | — | — |
 | **MMLU (Validation)** | **31.52%** | 31.20% | — | — |
+
+> Zero-shot values are from `paper.tex`; raw lm-eval logs are not included in this repository and these benchmarks were not re-run in the 0.8B-only audit.
 
 ---
 
@@ -207,7 +219,7 @@ open-webui serve          # http://localhost:8080
 
 Use the same connection settings (`http://localhost:8092/v1`, key `arc`).
 
-> First request after idle waits for the model to load (~7–10 s for 9B) and warm up; keep the chat open and subsequent tokens stream at the speeds in the benchmark table.
+> First request after idle waits for the model to load (~16 s for 9B, ~6 s for 0.8B) and warm up; keep the chat open and subsequent tokens stream at the speeds in the benchmark table.
 
 ### 4. Connect Continue (VS Code)
 
@@ -325,7 +337,7 @@ If you use ARC-SQ in your research or software, please cite the paper (DOI: [10.
 
 ## 🖼️ Vision Compression (`SDXL-Turbo` UNet — 743 Layers)
 
-| Original (`FP16`) | ARC-SQ v4 (`5+5+6` bit, 4.3 GB VRAM) |
+| Original (`FP16`) | ARC-SQ v4 (`5+5+6` bit, 4.3 GiB VRAM) |
 | :---: | :---: |
 | ![Original](assets/orig_img.png) | ![ARC v4](assets/arc_v4_img.png) |
 
