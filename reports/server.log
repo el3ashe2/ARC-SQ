@@ -1,0 +1,14 @@
+[vram] free 7653 MiB / 7786 MiB | need ~1542 MiB
+Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.
+Loaded (fused) Qwen3.5-0.8B-v4.arc in 5.147s model-only (create 0.257s, stream 0.294s, nonlinear 0.019s), tokenizer 1.881s
+[server] model loaded in 7.37s | eos=[248044, 248046] | think_end=[248069] | default_thinking=False | name=Qwen3.5-0.8B-v4
+[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[warmup] prefill: 2.57s
+[transformers] `causal_conv1d_update` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.
+[warmup] decode graph: 1.09s (6 tokens)
+[auto] free 6671 MiB / 7786 MiB | kv 12.0 KiB/tok | reserve 1001 MiB | ctx<=65536 tok | prompt=8192 max_new=4096 max_new_cap=16384
+[server] ready on http://127.0.0.1:8095/v1  (model=Qwen3.5-0.8B-v4)
+[chat] stream=False think=False prompt=22 max_new=24 req_max=24
+[chat] done finish=stop completion=1 reasoning_chars=0 content_chars=3
+[chat] stream=True think=False prompt=19 max_new=16 req_max=16
+[chat] stream done finish=length completion=16 reasoning_chars=0 content_chars=42
