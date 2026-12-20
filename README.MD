@@ -23,7 +23,13 @@ Packed into a pure **16-bit (`uint16`)** aligned format (5.33 bits/weight for th
 
 ## 🎥 Demo Video
 
-ARC-SQ V4 on Qwen3.5-0.8B (RTX 2070 8GB):
+**ARC-SQ 4.2.1 — full command walkthrough** (installed from PyPI on an RTX 2070 8GB, local models only: `arc pack` v4 & v3, `arc chat`, Python API + streaming, CPU-only run, `arc serve` with `/v1/chat/completions` + SSE, WikiText-2 PPL, entropy measurement, MoE):
+
+![ARC-SQ 4.2.1 live command demo — autoplay](assets/ARC_SQ_421_COMMANDS_DEMO.gif)
+
+▶ [Full-resolution MP4 (89 s, 1080p)](assets/ARC_SQ_421_COMMANDS_DEMO.mp4) · recorded command log: [`reports/session.json`](https://github.com/el3ashe2/ARC-SQ/blob/main/reports/session.json)
+
+**Earlier demo — ARC-SQ V4 on Qwen3.5-0.8B (RTX 2070 8GB):**
 
 https://github.com/user-attachments/assets/217cba40-8cb5-4da3-978b-b7a666120c38
 
@@ -353,7 +359,8 @@ Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab:
 | `ARC_Qwen3.5_results.md` | Full experiment log and measured results (Arabic) |
 | `paper.tex` | LaTeX source of the ARC-SQ paper (DOI: 10.6084/m9.figshare.35357518) |
 | `benchmarks/` | Final JSON reports for v4 (0.8B, 9B, MoE, vision, entropy) |
-| `assets/` | Visual comparison images (`orig_img.png`, `arc_v4_img.png`) |
+| `assets/` | Visual comparison images (`orig_img.png`, `arc_v4_img.png`) + 4.2.1 command demo (`ARC_SQ_421_COMMANDS_DEMO.gif` / `.mp4`) |
+| `reports/` | Recorded 4.2.1 demo session (`session.json`, `ppl_v4.json`, `entropy_v4.json`, `server.log`) |
 | `scripts/arc_hf_pipeline.py` | Cloud pipeline: HF download → pack → Weight Err%/PPL/tok/s → HF Hub upload |
 | `notebooks/ARC_SQ_Colab.ipynb` | Colab / Kaggle notebook wrapper around the pipeline |
 | `wikitext2_test.txt` | WikiText-2 test split used for perplexity evaluation |

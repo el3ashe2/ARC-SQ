@@ -1,0 +1,167 @@
+{
+ "steps": [
+  {
+   "id": "setup_venv",
+   "title": "Create isolated venv (system site-packages)",
+   "cmd": "python3 -m virtualenv --system-site-packages ~/arcsq_venv",
+   "out": "created virtual environment CPython3.10.12.final.0-64-x86_64 in 389ms\n  creator CPython3Posix(dest=/home/pc/arcsq_venv, clear=False, no_vcs_ignore=False, venv_redirect=None, global=True)\n  seeder FromAppData(download=False, pip=bundle, setuptools=bundle, via=copy, app_data_dir=/home/pc/.cache/virtualenv)\n    added seed packages: pip==26.3.1, setuptools==84.2.1\n  activators BashActivator,CShellActivator,FishActivator,NushellActivator,PowerShellActivator,PythonActivator,XonshActivator",
+   "rc": 0,
+   "dur": 0.61,
+   "lines": 5
+  },
+  {
+   "id": "setup_install",
+   "title": "Install arc-sq 4.2.1 from PyPI",
+   "cmd": "pip install --no-cache-dir --no-deps arc-sq==4.2.1",
+   "out": "Collecting arc-sq==4.2.1\n  Downloading arc_sq-4.2.1-py3-none-any.whl.metadata (27 kB)\nDownloading arc_sq-4.2.1-py3-none-any.whl (97 kB)\nInstalling collected packages: arc-sq\nSuccessfully installed arc-sq-4.2.1",
+   "rc": 0,
+   "dur": 4.11,
+   "lines": 5
+  },
+  {
+   "id": "version",
+   "title": "Check installed package version",
+   "cmd": "python -c \"import arc_sq; print(arc_sq.__version__)\"",
+   "out": "arc_sq 4.2.1\n/home/pc/arcsq_venv/lib/python3.10/site-packages/arc_sq/__init__.py",
+   "rc": 0,
+   "dur": 0.04,
+   "lines": 2
+  },
+  {
+   "id": "cli_help",
+   "title": "arc CLI help",
+   "cmd": "arc --help",
+   "out": "usage: arc [-h] {pack,chat,serve,pull} ...\n\nARC compressed model format (.arc)\n\npositional arguments:\n  {pack,chat,serve,pull}\n    pack                Compress a model and save .arc\n    chat                Load .arc and chat\n    serve               Run the OpenAI-compatible HTTP server (arc_sq.server)\n    pull                Download a .arc model from Hugging Face Hub\n\noptions:\n  -h, --help            show this help message and exit",
+   "rc": 0,
+   "dur": 8.04,
+   "lines": 13
+  },
+  {
+   "id": "inspect_old",
+   "title": "Inspect existing Qwen3.5-9B-arc.arc (header only, no load)",
+   "cmd": "arc_sq.inspect('Qwen3.5-9B-arc.arc')",
+   "out": "{\n \"model_id\": \"models/Qwen3.5-9B\",\n \"n_layers\": 359,\n \"compressed_mib\": 5665.49142074585,\n \"file_mib\": 6664.362724304199,\n \"bits_per_weight\": 5.666711645274935,\n \"codes16\": true,\n \"has_lm_head\": true,\n \"quant_embed\": true,\n \"has_tokenizer\": true,\n \"arc_params\": {\n  \"n_theta\": 32,\n  \"r_groups\": 32,\n  \"r_bits\": 6\n }\n}",
+   "rc": 0,
+   "dur": 0.05,
+   "lines": 16
+  },
+  {
+   "id": "pack_v4",
+   "title": "Convert Qwen3.5-0.8B -> .arc (v4 is the default, offline local files)",
+   "cmd": "arc pack --model .../Qwen3.5-0.8B --out Qwen3.5-0.8B-v4.arc --compress-lm-head --quant-embed --local-files-only",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\n  packed 24/237 layers (1.5s, 28.7 MiB)\n  packed 48/237 layers (2.9s, 57.4 MiB)\n  packed 72/237 layers (5.8s, 104.6 MiB)\n  packed 96/237 layers (8.3s, 148.5 MiB)\n  packed 120/237 layers (10.7s, 192.5 MiB)\n  packed 144/237 layers (13.1s, 235.4 MiB)\n  packed 168/237 layers (15.7s, 280.4 MiB)\n  packed 192/237 layers (18.2s, 324.8 MiB)\n  packed 216/237 layers (20.6s, 367.7 MiB)\n  packed 237/237 layers (34.2s, 573.8 MiB)\nSaved /home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc (streaming) | 841.57 MiB total (573.82 MiB compressed linear weights) in 43.5s",
+   "rc": 0,
+   "dur": 52.32,
+   "lines": 12
+  },
+  {
+   "id": "inspect_v4",
+   "title": "Inspect new v4 file",
+   "cmd": "arc_sq.inspect('Qwen3.5-0.8B-v4.arc')",
+   "out": "{\n \"n_layers\": 237,\n \"compressed_mib\": 573.824275970459,\n \"file_mib\": 841.5670614242554,\n \"bits_per_weight\": 5.666962990835487,\n \"codes16\": true,\n \"arc_params\": {\n  \"n_theta\": 32,\n  \"r_groups\": 32,\n  \"r_bits\": 6\n }\n}",
+   "rc": 0,
+   "dur": 0.05,
+   "lines": 12
+  },
+  {
+   "id": "pack_v3",
+   "title": "Convert Qwen3.5-0.8B -> legacy v3 (15-bit, opt-in with --v3)",
+   "cmd": "arc pack --model .../Qwen3.5-0.8B --out Qwen3.5-0.8B-v3.arc --compress-lm-head --quant-embed --local-files-only --v3",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\n  packed 24/237 layers (1.5s, 27.0 MiB)\n  packed 48/237 layers (3.0s, 54.0 MiB)\n  packed 72/237 layers (6.2s, 98.4 MiB)\n  packed 96/237 layers (9.1s, 139.8 MiB)\n  packed 120/237 layers (11.8s, 181.2 MiB)\n  packed 144/237 layers (14.5s, 221.5 MiB)\n  packed 168/237 layers (17.3s, 263.9 MiB)\n  packed 192/237 layers (20.1s, 305.7 MiB)\n  packed 216/237 layers (22.9s, 346.0 MiB)\n  packed 237/237 layers (38.8s, 540.1 MiB)\nSaved /home/pc/arcsq_demo_42/Qwen3.5-0.8B-v3.arc (streaming) | 807.82 MiB total (540.07 MiB compressed linear weights) in 48.3s",
+   "rc": 0,
+   "dur": 56.7,
+   "lines": 12
+  },
+  {
+   "id": "compare",
+   "title": "Compare v4 vs v3 sizes",
+   "cmd": "arc_sq.inspect(v4) vs arc_sq.inspect(v3)",
+   "out": "v4: file=841.6 MiB | compressed=573.8 MiB | bits/weight=5.667 | codes16=True | r_bits=6\nv3: file=807.8 MiB | compressed=540.1 MiB | bits/weight=5.334 | codes16=False | r_bits=5",
+   "rc": 0,
+   "dur": 0.05,
+   "lines": 2
+  },
+  {
+   "id": "chat_v4_cli",
+   "title": "Chat on GPU with the new v4 file (arc chat)",
+   "cmd": "arc chat --arc Qwen3.5-0.8B-v4.arc --prompt \"What is 17*23?\" --max-new-tokens 32",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\nLoaded (fused) Qwen3.5-0.8B-v4.arc in 5.681s model-only (create 0.284s, stream 0.409s, nonlinear 0.021s), tokenizer 1.913s\nReady to chat in 7.798s (with tokenizer)\n[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.\n[transformers] `causal_conv1d_update` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.\n401",
+   "rc": 0,
+   "dur": 20.1,
+   "lines": 6
+  },
+  {
+   "id": "api_chat",
+   "title": "Python API: arc_sq.load() + chat() + chat_stream()",
+   "cmd": "python -c \"import arc_sq; m = arc_sq.load('...v4.arc'); m.chat(...)\"",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\nLoaded (fused) Qwen3.5-0.8B-v4.arc in 5.536s model-only (create 0.267s, stream 0.291s, nonlinear 0.020s), tokenizer 1.907s\n[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.\n[transformers] `causal_conv1d_update` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.\nchat(): Paris | tokens: 1 | 0.33 tok/s\nstream: Here are the numbers from  1 to  5 :  1 ,  2 ,  3 ,  4 ,  5",
+   "rc": 0,
+   "dur": 20.37,
+   "lines": 6
+  },
+  {
+   "id": "chat_v3_cpu",
+   "title": "Legacy v3 file on CPU (--device cpu, legacy fp16 loader)",
+   "cmd": "arc chat --arc Qwen3.5-0.8B-v3.arc --device cpu --prompt \"Say hello\" --max-new-tokens 6",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\nLoaded Qwen3.5-0.8B-v3.arc in 22.876s model-only (create 0.426s, stream 0.255s, unpack+weights 17.177s), tokenizer 1.916s\nReady to chat in 24.829s (with tokenizer)\n[W1220 11:42:01.276506614 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:02.243617815 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:02.516567583 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:03.968958033 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:03.245075096 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n... (80 lines omitted) ...\n[W1220 11:42:17.292620093 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:17.465107649 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:17.565934207 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\n[W1220 11:42:17.664085665 NNPACK.cpp:56] Could not initialize NNPACK! Reason: Unsupported hardware.\nHello!",
+   "rc": 0,
+   "dur": 50.62,
+   "lines": 94
+  },
+  {
+   "id": "srv_health",
+   "title": "Start arc serve (OpenAI-compatible) and check /health",
+   "cmd": "arc serve --arc Qwen3.5-0.8B-v4.arc --port 8095  &  curl /health",
+   "out": "started in 19.2s\n{\"status\":\"ok\",\"model\":\"Qwen3.5-0.8B-v4\",\"arc\":\"/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc\"}\n{\"object\":\"list\",\"data\":[{\"id\":\"Qwen3.5-0.8B-v4\",\"object\":\"model\",\"created\":1797759747,\"owned_by\":\"arc\"}]}",
+   "rc": 0,
+   "dur": 0.03,
+   "lines": 3
+  },
+  {
+   "id": "srv_chat",
+   "title": "POST /v1/chat/completions (non-streaming)",
+   "cmd": "curl /v1/chat/completions -d '{\"messages\":[{\"role\":\"user\",\"content\":\"What is 2+2?\"}]}'",
+   "out": "{\"id\":\"chatcmpl-ee0926446cc74234865ee0bf635c1ece\",\"object\":\"chat.completion\",\"created\":1797759759,\"model\":\"arc\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"Two\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":22,\"completion_tokens\":1,\"total_tokens\":23}}",
+   "rc": 0,
+   "dur": 0.33,
+   "lines": 1
+  },
+  {
+   "id": "srv_stream",
+   "title": "POST /v1/chat/completions (SSE streaming)",
+   "cmd": "curl -N /v1/chat/completions -d '{... \"stream\":true ...}'",
+   "out": "data: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"I\", \"role\": \"assistant\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" can\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \"'t\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" count\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" \"}, \"finish_reason\": null}]}\n\n... (19 lines omitted) ...\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {\"content\": \" this\"}, \"finish_reason\": null}]}\n\ndata: {\"id\": \"chatcmpl-54457ff337b547ce9e6fc339b3dd7d75\", \"object\": \"chat.completion.chunk\", \"created\": 1797759759, \"model\": \"arc\", \"choices\": [{\"index\": 0, \"delta\": {}, \"finish_reason\": \"length\"}]}\n\ndata: [DONE]",
+   "rc": 0,
+   "dur": 0.67,
+   "lines": 35
+  },
+  {
+   "id": "ppl",
+   "title": "WikiText-2 perplexity on the new v4 file (arc_sq.eval)",
+   "cmd": "python -m arc_sq.eval --arc ...v4.arc --ppl-file wikitext2_test.txt --ppl-window 512 --ppl-max-tokens 4096",
+   "out": "Current Python version 3.10 is below the recommended 3.11 version. It is recommended to upgrade to Python 3.11 or higher for the best experience.\n[/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc] loaded in 12.44s | VRAM 1007 MiB\n[transformers] Token indices sequence length is longer than the specified maximum sequence length for this model (297054 > 262144). Running this sequence through the model will result in indexing errors\n[transformers] `causal_conv1d_fn` is falling back to its reference PyTorch implementation because `causal_conv1d` is not installed. This is correct but much slower; install `causal_conv1d` for the optimized kernel.\n  window 8/8 | ppl=26.0006 | 3125 tok/s\n[/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc] WikiText-2 PPL = 26.000589 | 4088 tok | 1.3s | 3125 tok/s\nsaved /home/pc/arcsq_demo_42/ppl_v4.json\n[/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc] total 19.3s",
+   "rc": 0,
+   "dur": 23.42,
+   "lines": 8
+  },
+  {
+   "id": "entropy",
+   "title": "Shannon entropy of the code streams (arc_sq.entropy)",
+   "cmd": "python -m arc_sq.entropy --arc Qwen3.5-0.8B-v4.arc --out entropy_v4.json",
+   "out": "{\n  \"file\": \"/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc\",\n  \"total_codes\": 283152604,\n  \"num_layers\": 237,\n  \"code_bits\": 16,\n  \"weights_per_code\": 3.0,\n  \"entropy_bits_per_code\": 15.702219518877655,\n  \"entropy_bits_per_weight\": 5.234073172959218,\n... (5 lines omitted) ...\n  \"min_prob\": 3.531664501308983e-09,\n  \"max_prob\": 0.00014448745807755313,\n  \"stream_bytes\": 566305208,\n  \"zstd\": false\n}",
+   "rc": 0,
+   "dur": 2.46,
+   "lines": 19
+  },
+  {
+   "id": "moe_chat",
+   "title": "Existing MoE model (qwen1.5-moe-v4.arc) on the new library",
+   "cmd": "arc chat --arc /home/pc/arc_test/qwen1.5-moe-v4.arc --prompt \"capital of Japan?\" --max-new-tokens 16",
+   "out": "Loaded (fused) qwen1.5-moe-v4.arc in 32.833s model-only (create 1.222s, stream 31.046s, nonlinear 0.018s), tokenizer 1.244s\nReady to chat in 34.289s (with tokenizer)\nTokyo.",
+   "rc": 0,
+   "dur": 51.08,
+   "lines": 3
+  }
+ ],
+ "total_s": 291.05
+}

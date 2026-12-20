@@ -1,0 +1,14 @@
+{
+  "label": "/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc",
+  "arc": "/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc",
+  "hf": null,
+  "load_s": 12.436005795374513,
+  "vram_mib": 1007.1875,
+  "wikitext2": {
+    "ppl": 26.000589183643477,
+    "tokens": 4088,
+    "window": 512,
+    "time_s": 1.3081858810037374,
+    "tokens_per_s": 3124.938175348126
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "file": "/home/pc/arcsq_demo_42/Qwen3.5-0.8B-v4.arc",
+  "total_codes": 283152604,
+  "num_layers": 237,
+  "code_bits": 16,
+  "weights_per_code": 3.0,
+  "entropy_bits_per_code": 15.702219518877655,
+  "entropy_bits_per_weight": 5.234073172959218,
+  "current_size_bits_per_code": 16.0,
+  "current_size_bits_per_weight": 5.333333333333333,
+  "coding_efficiency_pct": 98.13887199298534,
+  "savings_pct": 1.8611280070146563,
+  "num_nonzero_codes": 65487,
+  "top_code": 65158,
+  "min_prob": 3.531664501308983e-09,
+  "max_prob": 0.00014448745807755313,
+  "stream_bytes": 566305208,
+  "zstd": false
+}
