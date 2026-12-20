@@ -17,6 +17,7 @@ class TorchArcUnpacker:
         self.dirs = torch.from_numpy(
             np.ascontiguousarray(dir_table, dtype=np.float32)
         ).to(self.device)
+        self.r_bits = 5  # updated per layer by the loader (6 for ARC v4)
 
     def _unpack(self, stream_t, r_max_t, out_dim, in_dim, n, nv, dtype, code_bits=15, r_bits=None):
         m = 0xFFFF if int(code_bits) == 16 else 0x7FFF
@@ -62,7 +63,7 @@ class TorchArcUnpacker:
         n = out_dim * in_dim
         nv = (n + 2) // 3
         w = self._unpack(stream_t, r_max_t, out_dim, in_dim, n, nv, torch.float16, code_bits, r_bits)
-        out.copy_(w)
+        out.detach().copy_(w)
 
     def unpack_into_f16_tile(self, stream_t, r_max_t, out, out_dim_full, o0=0, code_bits=15, r_bits=None):
         """بديل بطيء (يفك كامل المصفوفة ثم يقتطع الصفوف) — يُستخدم فقط بدون Triton."""
@@ -71,7 +72,7 @@ class TorchArcUnpacker:
         nv = (n + 2) // 3
         w = self._unpack(stream_t, r_max_t, int(out_dim_full), int(in_dim), n, nv,
                          torch.float16, code_bits, r_bits)
-        out.copy_(w[int(o0):int(o0) + rows])
+        out.detach().copy_(w[int(o0):int(o0) + rows])
 
     def upload(self, p):
         stream = np.zeros(p["stream"].size + 128, dtype=np.uint8)
@@ -299,11 +300,12 @@ class Q8Embedding(torch.nn.Module):
 
 
 def make_unpacker(dir_table, device="cuda"):
-    """يختار أسرع مفكك متاح: Triton ثم Torch."""
-    try:
-        from .triton_gpu import TritonArcUnpacker, triton_ok
-        if triton_ok():
-            return TritonArcUnpacker(dir_table, device=device)
-    except Exception:
-        pass
+    """يختار أسرع مفكك متاح: Triton (على CUDA فقط) ثم Torch."""
+    if str(device).startswith("cuda"):
+        try:
+            from .triton_gpu import TritonArcUnpacker, triton_ok
+            if triton_ok():
+                return TritonArcUnpacker(dir_table, device=device)
+        except Exception:
+            pass
     return TorchArcUnpacker(dir_table, device=device)

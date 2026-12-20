@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "4.1.0"
+__version__ = "4.2.0"
 
 # public name -> (submodule, attribute)
 _LAZY = {

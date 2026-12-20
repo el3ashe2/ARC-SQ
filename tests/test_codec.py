@@ -90,3 +90,38 @@ def test_build_dir_table_matches_codec_table():
     from arc_sq.codec import COS_CENTERS, THETA_CENTERS
 
     assert np.array_equal(build_dir_table(COS_CENTERS, THETA_CENTERS), DIR_TABLE)
+
+
+def test_default_pack_is_v4_16bit():
+    """pack_arc_layer() defaults to ARC v4: full 16-bit code (5+5+6), uint16 stream."""
+    rng = np.random.default_rng(3)
+    W = rng.standard_normal((40, 48)).astype(np.float32)
+    p = pack_arc_layer(W)
+    assert p["code_bits"] == 16
+    assert p["r_bits"] == 6
+    assert p["stream"].nbytes == p["nv"] * 2
+    # unpack_arc_numpy reads r_bits/code_bits from the packed dict when not passed
+    rec = unpack_arc_numpy(p, DIR_TABLE)
+    assert rec.shape == W.shape
+    rel = np.linalg.norm(rec - W) / np.linalg.norm(W)
+    assert rel < 0.08, f"relative reconstruction error too high: {rel:.4f}"
+
+
+def test_unpack_arc_numpy_v4_matches_reference_decoder():
+    rng = np.random.default_rng(5)
+    W = rng.standard_normal((24, 32)).astype(np.float32)
+    p = pack_arc_layer(W, codes16=True, r_bits=6)
+    a = unpack_arc_numpy(p, DIR_TABLE, r_bits=6)
+    b = _decode_u16_stream(p, 6)
+    assert np.array_equal(a, b)
+
+
+def test_v3_15bit_still_supported():
+    rng = np.random.default_rng(9)
+    W = rng.standard_normal((24, 32)).astype(np.float32)
+    p = pack_arc_layer(W, codes16=False, r_bits=5)
+    assert p["code_bits"] == 15 and p["r_bits"] == 5
+    assert p["stream"].nbytes == ((p["nv"] + 7) // 8) * 15
+    rec = unpack_arc_numpy(p, DIR_TABLE, r_bits=5)
+    rel = np.linalg.norm(rec - W) / np.linalg.norm(W)
+    assert rel < 0.10

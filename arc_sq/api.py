@@ -66,15 +66,18 @@ def convert(
     compress_lm_head: bool = True,
     quant_embed: bool = True,
     codes16: bool = True,
-    r_bits: int = 5,
+    r_bits: int = 6,
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """يحوّل نموذج Hugging Face (مسار محلي أو model id) إلى ملف .arc واحد.
 
-    الافتراضيات هي إعدادات v3 الموصى بها:
+    الافتراضيات هي ARC v4 الموصى بها (كود 16-بت كامل 5+5+6):
+      r_bits=6             : ARC v4 — يستخدم كل الـ16 بت (5 arc + 5 theta + 6 radius)
       compress_lm_head=True : ضغط lm_head مع باقي الطبقات الخطية
       quant_embed=True      : تخزين جدول embed_tokens بصيغة Q8
-      codes16=True          : تخزين الأكواد 15-بت كـ uint16 (أسرع فك على GPU، +6.25% حجم)
+      codes16=True          : (خاص بـ v3 فقط) تخزين أكواد 15-بت كـ uint16؛ v4 يستخدم uint16 دائماً
+
+    لتوليد v3 القديم (15-بت، أصغر حجماً — مناسب للمعالج فقط/التوافق): r_bits=5, codes16=False.
 
     يعيد قاموس معلومات الملف الناتج.
     """
@@ -373,7 +376,7 @@ class ARCModel:
             for tid in graph_generate_stream(
                 self.model, ids, max_new_tokens=max_new,
                 eos_token_id=self._eos_arg(), device=self.device,
-                use_graph=self.use_graph,
+                use_graph=self.use_graph and self.device.type == "cuda",
             ):
                 yield int(tid)
 
@@ -505,7 +508,7 @@ def _cmd_convert(args: argparse.Namespace) -> int:
         compress_lm_head=not args.no_compress_lm_head,
         quant_embed=not args.no_quant_embed,
         codes16=not args.codes15,
-        r_bits=args.r_bits,
+        r_bits=5 if args.codes15 else args.r_bits,
         verbose=True,
     )
     print(json.dumps({k: v for k, v in info.items() if k not in ("architectures",)}, ensure_ascii=False, indent=2))
@@ -587,8 +590,10 @@ def main() -> int:
     pc.add_argument("--local-files-only", action="store_true")
     pc.add_argument("--no-compress-lm-head", action="store_true")
     pc.add_argument("--no-quant-embed", action="store_true")
-    pc.add_argument("--codes15", action="store_true", help="Use 15-bit packed codes instead of 16-bit (smaller, slower)")
-    pc.add_argument("--r-bits", type=int, default=5, help="Bits for R magnitude (5 for v3, 6 for v4)")
+    pc.add_argument("--codes15", "--v3", dest="codes15", action="store_true",
+                    help="Legacy ARC v3: 15-bit packed codes, implies --r-bits 5 (smaller, CPU/legacy)")
+    pc.add_argument("--r-bits", type=int, default=6,
+                    help="Radius bits: 6 = ARC v4 16-bit code 5+5+6 (default); 5 = legacy v3 15-bit")
     pc.set_defaults(func=_cmd_convert)
 
     pr = sub.add_parser("run", help="Load a .arc file and chat")

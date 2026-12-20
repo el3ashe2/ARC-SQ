@@ -2,8 +2,9 @@
 
 This module has no torch dependency: it defines the codebook constants
 (``DIR_TABLE``, 32 theta x 32 arc = 1024 unit directions), :func:`pack_arc_layer`
-which quantises a weight matrix into 15/16-bit codes, and re-exports the NumPy
-reference unpacker from :mod:`arc_sq.fast`.
+which quantises a weight matrix into 16-bit (ARC v4, default: 5+5+6 bits) or
+15-bit (legacy ARC v3) codes, and re-exports the NumPy reference unpacker
+(:func:`unpack_arc_numpy`, which handles both) from :mod:`arc_sq.fast`.
 """
 from __future__ import annotations
 
@@ -37,7 +38,7 @@ ARC_R_GROUPS = 32
 DIR_TABLE = build_dir_table(COS_CENTERS, THETA_CENTERS)
 
 
-def pack_arc_layer(W_np, codes16=False, r_bits=5):
+def pack_arc_layer(W_np, codes16=False, r_bits=6):
     shape = W_np.shape
     flat = W_np.flatten(order="F")
     n = flat.size
@@ -83,4 +84,5 @@ def pack_arc_layer(W_np, codes16=False, r_bits=5):
         "pad": int(pad),
         "shape": tuple(int(v) for v in shape),
         "code_bits": code_bits,
+        "r_bits": int(r_bits),
     }

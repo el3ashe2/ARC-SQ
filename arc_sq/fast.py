@@ -71,12 +71,10 @@ def build_dir_table(cos_centers, theta_centers):
     return np.ascontiguousarray(tab.reshape(1024, 3))
 
 
-def unpack_arc_numpy(p, dir_table, r_groups=32, r_bits=5):
-    """فك arc: 15 بايت/8 متجهات + إزاحات uint64 + جدول اتجاهات (NumPy فقط)."""
-    nv = p["nv"]
-    n = p["n"]
-    shape = p["shape"]
-    s = np.ascontiguousarray(p["stream"], dtype=np.uint8).ravel()
+def _codes_from_stream_np(s, nv, code_bits):
+    """استخراج أكواد nv من التيار: 16-بت (uint16 مباشرة) أو 15-بت (15 بايت لكل 8)."""
+    if int(code_bits) == 16:
+        return np.ascontiguousarray(s[: 2 * nv]).view("<u2")[:nv]
     g = s.size // 15
     buf = np.zeros((g, 16), dtype=np.uint8)
     buf[:, :15] = s.reshape(g, 15)
@@ -92,7 +90,22 @@ def unpack_arc_numpy(p, dir_table, r_groups=32, r_bits=5):
     codes[:, 5] = (hi >> 11) & 0x7FFF
     codes[:, 6] = (hi >> 26) & 0x7FFF
     codes[:, 7] = (hi >> 41) & 0x7FFF
-    codes = codes.ravel()[:nv]
+    return codes.ravel()[:nv]
+
+
+def unpack_arc_numpy(p, dir_table, r_groups=32, r_bits=None):
+    """فك arc بـ NumPy فقط: يدعم v4 (كود 16-بت 5+5+6) وv3 (15-بت محشو).
+
+    r_bits=None يقرأها من p["r_bits"] (أو 5 افتراضياً لملفات v3 القديمة).
+    """
+    nv = p["nv"]
+    n = p["n"]
+    shape = p["shape"]
+    if r_bits is None:
+        r_bits = int(p.get("r_bits", 5))
+    code_bits = int(p.get("code_bits", 15))
+    s = np.ascontiguousarray(p["stream"], dtype=np.uint8).ravel()
+    codes = _codes_from_stream_np(s, nv, code_bits)
     dir_idx = (codes & 1023).astype(np.intp)
     r_idx = (codes >> 10).astype(np.float32)
     rec = np.take(dir_table, dir_idx, axis=0)
@@ -103,34 +116,44 @@ def unpack_arc_numpy(p, dir_table, r_groups=32, r_bits=5):
     return recf[:n].reshape(shape, order="F")
 
 
-def unpack_arc_torch(p, dir_table_torch, r_groups=32, r_bits=5):
-    """فك arc نفسه لكن بالعمليات المتعددة الخيوط في PyTorch (يعيد مصفوفة C-contiguous)."""
+def unpack_arc_torch(p, dir_table_torch, r_groups=32, r_bits=None):
+    """فك arc نفسه لكن بالعمليات المتعددة الخيوط في PyTorch (يعيد مصفوفة C-contiguous).
+
+    يدعم v4 (code_bits=16) وv3 (code_bits=15)؛ r_bits=None يقرأها من p["r_bits"].
+    """
     import torch
 
     nv = p["nv"]
     n = p["n"]
     out_dim, in_dim = p["shape"]
-    s = torch.from_numpy(np.ascontiguousarray(p["stream"], dtype=np.uint8)).view(-1, 15)
-    g = s.shape[0]
-    buf = torch.zeros((g, 16), dtype=torch.uint8)
-    buf[:, :15] = s
-    u = buf.view(torch.int64)
-    lo = u[:, 0]
-    hi = u[:, 1]
-    m = 0x7FFF
-    codes = torch.stack(
-        (
-            lo & m,
-            (lo >> 15) & m,
-            (lo >> 30) & m,
-            (lo >> 45) & m,
-            ((lo >> 60) & 0xF) | ((hi & 0x7FF) << 4),
-            (hi >> 11) & m,
-            (hi >> 26) & m,
-            (hi >> 41) & m,
-        ),
-        dim=1,
-    ).to(torch.int32).ravel()[:nv]
+    if r_bits is None:
+        r_bits = int(p.get("r_bits", 5))
+    code_bits = int(p.get("code_bits", 15))
+    s = torch.from_numpy(np.ascontiguousarray(p["stream"], dtype=np.uint8))
+    if code_bits == 16:
+        codes = s[: 2 * nv].view(torch.int16).to(torch.int32) & 0xFFFF
+    else:
+        s = s[: (s.numel() // 15) * 15].view(-1, 15)
+        g = s.shape[0]
+        buf = torch.zeros((g, 16), dtype=torch.uint8)
+        buf[:, :15] = s
+        u = buf.view(torch.int64)
+        lo = u[:, 0]
+        hi = u[:, 1]
+        m = 0x7FFF
+        codes = torch.stack(
+            (
+                lo & m,
+                (lo >> 15) & m,
+                (lo >> 30) & m,
+                (lo >> 45) & m,
+                ((lo >> 60) & 0xF) | ((hi & 0x7FF) << 4),
+                (hi >> 11) & m,
+                (hi >> 26) & m,
+                (hi >> 41) & m,
+            ),
+            dim=1,
+        ).to(torch.int32).ravel()[:nv]
     dir_idx = codes & 1023
     r_idx = (codes >> 10).to(torch.float32)
     rec = dir_table_torch.index_select(0, dir_idx)

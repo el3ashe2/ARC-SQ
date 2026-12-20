@@ -83,7 +83,7 @@ Or use it as a Python library (`pip install arc-sq`):
 ```python
 import arc_sq
 
-info = arc_sq.convert("Qwen/Qwen3.5-0.8B", "Qwen3.5-0.8B-arc.arc", r_bits=6)   # HF -> .arc
+info = arc_sq.convert("Qwen/Qwen3.5-0.8B", "Qwen3.5-0.8B-arc.arc")   # HF -> .arc (v4, r_bits=6 is the default)
 print(info["compressed_mib"], "MiB")
 
 model = arc_sq.load("Qwen3.5-0.8B-arc.arc")              # == arc_sq.ARCModel(...)
@@ -112,7 +112,7 @@ arc_sq.serve("Qwen3.5-0.8B-arc.arc", port=8092)            # OpenAI-compatible s
 > thin shims, so `python arc_format.py pack ...`, `import arc_format` and `import arc_lib` keep working;
 > new code should import from `arc_sq`.
 
-Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8` on an RTX 2070 8GB. A CUDA GPU is strongly recommended; CPU (`--device cpu`) works only as a slow reference.
+Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8` on an RTX 2070 8GB. A CUDA GPU is strongly recommended; CPU (`--device cpu`) runs the same `.arc` files through the legacy fp16 loader (v4 and v3 both work, only as a slow reference) — for CPU-only use `--v3` gives ~6% smaller files because CPU speed is not decode-bound.
 
 ### 1. Convert a Hugging Face model to `.arc`
 
@@ -125,6 +125,7 @@ Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8`
 arc pack --model Qwen/Qwen3.5-9B --out Qwen3.5-9B-arc.arc \
   --r-bits 6 --compress-lm-head --quant-embed
 # (equivalent without pip install: python -m arc_sq.format pack ...)
+# v4 (--r-bits 6) is the default since v4.2; add --v3 for the legacy 15-bit format
 
 # Qwen3.5-0.8B (~1 min)
 arc pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
@@ -135,9 +136,9 @@ arc pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
 
 | Flag | Meaning |
 | :--- | :--- |
-| `--r-bits 6` | ARC v4: full 16-bit code = 5 arc + 5 theta + 6 radius (recommended) |
-| `--r-bits 5` | legacy `arc_t5r5` (15-bit code); default for backward compatibility |
-| `--codes16` | store legacy 15-bit codes as `uint16` (faster GPU decode, +6.7% size) |
+| `--r-bits 6` | **default** — ARC v4: full 16-bit code = 5 arc + 5 theta + 6 radius (uses all 16 bits, best accuracy) |
+| `--v3` / `--r-bits 5` | legacy `arc_t5r5` (15-bit packed code, ~6% smaller); kept for CPU-only / legacy files |
+| `--codes16` | with `--r-bits 5`: store 15-bit codes as `uint16` (faster GPU decode, +6.7% size); v4 always stores `uint16` |
 | `--compress-lm-head` | ARC-compress `lm_head` as a chunked Linear (required for low-VRAM 9B / 0.8B) |
 | `--quant-embed` | store `embed_tokens` as per-row Q8 (halves embedding size) |
 | `--local-files-only` | use the local Hugging Face cache (offline) |
@@ -332,7 +333,7 @@ Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab:
 | `arc_sq/__init__.py` | Public Python API (`arc_sq.load`, `convert`, `inspect`, `serve`, `ARCModel`, `__version__`) |
 | `arc_sq/header.py` | Torch-free `.arc` header reader (`inspect_arc`, `read_arc_header`) |
 | `arc_sq/codec.py` | Torch-free NumPy codec: codebook `DIR_TABLE`, `pack_arc_layer()`, `unpack_arc_numpy()` |
-| `arc_sq/format.py` | `.arc` container: pack / load / streaming, ARC v4 (`--r-bits 6`) and v3 (`--codes16`), Q8 embedding, lm_head compression, `arc` CLI |
+| `arc_sq/format.py` | `.arc` container: pack / load / streaming, ARC v4 (default, `--r-bits 6`) and legacy v3 (`--v3` / `--r-bits 5`), Q8 embedding, lm_head compression, `arc` CLI |
 | `arc_sq/api.py` | High-level `ARCModel` (chat / streaming / generate), `convert()`, `load()` |
 | `arc_sq/fast.py` | Bit packing + NumPy / Numba CPU reference unpacker |
 | `arc_sq/fast_gpu.py`, `arc_sq/fused_gpu.py` | Legacy Numba-CUDA kernels kept as fallback |

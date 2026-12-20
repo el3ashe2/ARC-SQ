@@ -74,7 +74,7 @@ from .codec import (
 # الحفظ
 # =========================================================================
 
-def save_arc(model, path, tokenizer=None, model_id=None, verbose=True, codes16=False, r_bits=5):
+def save_arc(model, path, tokenizer=None, model_id=None, verbose=True, codes16=False, r_bits=6):
     """يضغط أوزان Linear (باستثناء lm_head) بـ arc_t5r5 ويحفظ ملف .arc واحد."""
     t_start = time.perf_counter()
     path = Path(path)
@@ -363,7 +363,7 @@ def _lookup_shard_keys(tensor_to_shard, key):
 def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                        local_files_only=False, verbose=True,
                        compress_lm_head=False, quant_embed=False, codes16=False,
-                       r_bits=5, compress_experts=True, zstd_compress=False,
+                       r_bits=6, compress_experts=True, zstd_compress=False,
                        zstd_level=3, stream_shards=False):
     """يقرأ أوزان النموذج طبقة بطبقة من safetensors ويحزمها في .arc مباشرة.
 
@@ -1135,8 +1135,22 @@ def _read_exact(fh, file_offset, arr):
 
 def _stream_region_to_gpu(fh, payload_start, region_start, n_total, gpu_dst, device,
                           chunk=64 * 1024 * 1024):
-    """ينقل منطقة من الملف إلى ذاكرة الـGPU بذاكرة مثبتة ومخزنين مؤقتين (قراءة/نقل متداخلان)."""
+    """ينقل منطقة من الملف إلى ذاكرة الـGPU بذاكرة مثبتة ومخزنين مؤقتين (قراءة/نقل متداخلان).
+
+    على CPU (device غير cuda) يقرأ مباشرة في الوجهة بدون تثبيت ذاكرة أو أحداث CUDA.
+    """
     if n_total <= 0:
+        return
+    if torch.device(device).type != "cuda":
+        dst_np = gpu_dst.view(torch.uint8).numpy().reshape(-1)
+        fh.seek(payload_start + region_start)
+        got = 0
+        while got < n_total:
+            n = min(chunk, n_total - got)
+            r = fh.readinto(memoryview(dst_np[got:got + n]))
+            if not r:
+                raise IOError("Unexpected end of .arc payload")
+            got += r
         return
     csize = min(chunk, n_total)
     pin = [torch.empty(csize, dtype=torch.uint8, pin_memory=True) for _ in range(2)]
@@ -1207,10 +1221,11 @@ def _load_quant_embed(model, header, fh, payload_start, device):
         old = getattr(parent, child)
         num_emb, emb_dim = int(meta["shape"][0]), int(meta["shape"][1])
         qemb = Q8Embedding(num_emb, emb_dim, device=device)
-        buf = torch.empty(int(meta["q_size"]), dtype=torch.uint8, pin_memory=True)
+        _pin = torch.device(device).type == "cuda"
+        buf = torch.empty(int(meta["q_size"]), dtype=torch.uint8, pin_memory=_pin)
         _read_exact(fh, payload_start + int(meta["q_off"]), buf.numpy())
         qemb.q.copy_(buf.view(torch.int8).view(num_emb, emb_dim))
-        sbuf = torch.empty(int(meta["s_size"]), dtype=torch.uint8, pin_memory=True)
+        sbuf = torch.empty(int(meta["s_size"]), dtype=torch.uint8, pin_memory=_pin)
         _read_exact(fh, payload_start + int(meta["s_off"]), sbuf.numpy())
         qemb.scales.copy_(sbuf.view(torch.float32))
         setattr(parent, child, qemb)
@@ -1512,19 +1527,36 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
 
         # 4) فك كل طبقة داخل وزن النموذج fp16، وبالتوازي نسخ الأوزان غير المضغوطة
         t0 = time.perf_counter()
-        if numba_cuda_ok():
+        arc_r_bits = int(header.get("arc_params", {}).get("r_bits", 5))
+        layers = header["layers"]
+        # ArcGpuUnpacker (numba) يعرف فقط صيغة v3 القديمة (15-بت، r_bits=5) وعلى CUDA فقط
+        use_numba = (
+            device.type == "cuda"
+            and numba_cuda_ok()
+            and arc_r_bits == 5
+            and all(int(l.get("code_bits", 15)) == 15 for l in layers)
+        )
+        if use_numba:
             unpacker = ArcGpuUnpacker(DIR_TABLE, device=device)
         else:
             unpacker = make_unpacker(DIR_TABLE, device=device)
         mods = dict(model.named_modules())
-        for layer in header["layers"]:
-            s_off, s_size = layer["stream_off"], layer["stream_size"]
-            r_off, r_size = layer["rmax_off"], layer["rmax_size"]
-            stream_t = gpu_comp[s_off:s_off + s_size]
-            rmax_t = gpu_comp[r_off:r_off + r_size].view(torch.float32)
-            out = mods[layer["name"]].weight
-            unpacker.unpack_into_f16(stream_t, rmax_t, out,
-                                     code_bits=int(layer.get("code_bits", 15)))
+        with torch.no_grad():
+            for layer in layers:
+                s_off, s_size = layer["stream_off"], layer["stream_size"]
+                r_off, r_size = layer["rmax_off"], layer["rmax_size"]
+                stream_t = gpu_comp[s_off:s_off + s_size]
+                rmax_t = gpu_comp[r_off:r_off + r_size].view(torch.float32)
+                out = mods[layer["name"]].weight
+                cb = int(layer.get("code_bits", 15))
+                rb = int(layer.get("r_bits", arc_r_bits))
+                unpacker.r_bits = rb
+                if hasattr(unpacker, "inv_r"):
+                    unpacker.inv_r = 1.0 / float((1 << rb) - 1)
+                if use_numba:
+                    unpacker.unpack_into_f16(stream_t, rmax_t, out)
+                else:
+                    unpacker.unpack_into_f16(stream_t, rmax_t, out, code_bits=cb)
 
         nonlinear = header["nonlinear"]
         pin_nl = None
@@ -1542,10 +1574,11 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
             }
             nl_start = min(e["off"] for e in nonlinear.values())
             nl_end = max(e["off"] + e["size"] for e in nonlinear.values())
-            pin_nl = torch.empty(nl_end - nl_start, dtype=torch.uint8, pin_memory=True)
+            _is_cuda = device.type == "cuda"
+            pin_nl = torch.empty(nl_end - nl_start, dtype=torch.uint8, pin_memory=_is_cuda)
             _read_exact(fh, payload_bias + nl_start, pin_nl.numpy())
-            side = torch.cuda.Stream(device=device)
-            with torch.cuda.stream(side):
+
+            def _copy_nonlinear(non_blocking):
                 with torch.no_grad():
                     for key, meta in nonlinear.items():
                         size = meta["size"]
@@ -1557,8 +1590,16 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
                             dst = buffers.get(key)
                         if dst is None:
                             raise KeyError(f"Tensor in .arc not found in model: {key}")
-                        dst.copy_(src, non_blocking=True)
-        torch.cuda.synchronize(device)
+                        dst.copy_(src, non_blocking=non_blocking)
+
+            if _is_cuda:
+                side = torch.cuda.Stream(device=device)
+                with torch.cuda.stream(side):
+                    _copy_nonlinear(True)
+            else:
+                _copy_nonlinear(False)
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
         stats["unpack_s"] = time.perf_counter() - t0
         t_model_done = time.perf_counter()
 
@@ -1907,9 +1948,13 @@ def main():
     p_pack.add_argument("--quant-embed", action="store_true",
                         help="Store nn.Embedding tables as per-row Q8 (streaming mode)")
     p_pack.add_argument("--codes16", action="store_true",
-                        help="Store 15-bit codes as uint16 (faster GPU decode, +6.7%% size)")
-    p_pack.add_argument("--r-bits", type=int, default=5, choices=[5, 6],
-                        help="Radius bits: 5 = arc_t5r5 (15-bit code), 6 = ARC v4 (full 16-bit 5+5+6, forces uint16)")
+                        help="With --r-bits 5: store 15-bit codes as uint16 (faster GPU decode, +6.7%% size); "
+                             "v4 always stores uint16")
+    p_pack.add_argument("--r-bits", type=int, default=6, choices=[5, 6],
+                        help="Radius bits: 6 = ARC v4 full 16-bit code 5+5+6 (default); "
+                             "5 = legacy ARC v3 15-bit arc_t5r5 (smaller files; mainly for CPU/legacy)")
+    p_pack.add_argument("--v3", action="store_true",
+                        help="Legacy ARC v3: 15-bit packed codes (same as --r-bits 5; smaller, CPU/legacy)")
     p_pack.add_argument("--no-experts", action="store_true",
                         help="Do not compress 3D expert params (streaming mode)")
     p_pack.add_argument("--zstd", action="store_true",
@@ -1948,6 +1993,7 @@ def main():
 
     args = parser.parse_args()
     if args.cmd == "pack":
+        pack_r_bits = 5 if args.v3 else args.r_bits
         if not args.no_streaming:
             save_arc_streaming(
                 args.model,
@@ -1957,7 +2003,7 @@ def main():
                 compress_lm_head=args.compress_lm_head,
                 quant_embed=args.quant_embed,
                 codes16=args.codes16,
-                r_bits=args.r_bits,
+                r_bits=pack_r_bits,
                 compress_experts=not args.no_experts,
                 zstd_compress=args.zstd,
                 zstd_level=args.zstd_level,
@@ -1977,7 +2023,7 @@ def main():
             model = AutoModelForCausalLM.from_pretrained(args.model, torch_dtype=torch.float32)
             model.eval()
             save_arc(model, args.out, tokenizer=None if args.no_tokenizer else tokenizer,
-                     model_id=args.model, codes16=args.codes16, r_bits=args.r_bits)
+                     model_id=args.model, codes16=args.codes16, r_bits=pack_r_bits)
     elif args.cmd == "chat":
         t_load = time.perf_counter()
         if args.legacy_unpack or str(args.device) == "cpu":
