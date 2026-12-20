@@ -5,6 +5,7 @@
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [![DOI](https://img.shields.io/badge/DOI-10.6084%2Fm9.figshare.35357518-2e8b57.svg)](https://doi.org/10.6084/m9.figshare.35357518)
 [![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
+[![PyPI](https://img.shields.io/pypi/v/arc-sq.svg)](https://pypi.org/project/arc-sq/)
 [![CUDA / Triton](https://img.shields.io/badge/CUDA-Triton-orange.svg)]()
 [![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/el3ashe2/ARC-SQ/blob/main/notebooks/ARC_SQ_Colab.ipynb)
 
@@ -58,10 +59,13 @@ https://github.com/user-attachments/assets/217cba40-8cb5-4da3-978b-b7a666120c38
 ### 0. Install
 
 ```bash
+pip install "arc-sq[server,hub]"   # from PyPI: installs the `arc_sq` package + `arc` / `arc-server` commands
+# extras: [dev] = pytest, [moe] = psutil+zstandard, [eval] = lm_eval, [diffusion] = diffusers+Pillow, [all] = server+moe+hub
+
+# or from source (editable install):
 git clone https://github.com/el3ashe2/ARC-SQ.git
 cd ARC-SQ
-pip install -e ".[server,hub]"     # installs the `arc` / `arc-server` commands and the `arc_sq` package
-# extras: [dev] = pytest, [moe] = psutil+zstandard, [eval] = lm_eval, [diffusion] = diffusers+Pillow
+pip install -e ".[server,hub]"
 # or just: pip install -r requirements.txt
 ```
 
@@ -74,7 +78,7 @@ arc serve --arc Qwen3.5-9B-arc.arc --host 0.0.0.0 --port 8092
 arc pull el3ashe2/Qwen3.5-9B-arc          # download a published .arc model from Hugging Face
 ```
 
-Or use it as a Python library:
+Or use it as a Python library (`pip install arc-sq`):
 
 ```python
 import arc_sq
@@ -342,7 +346,7 @@ Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab:
 | `arc_sq/eval.py` | Evaluation: PPL, Weight Err%, zero-shot benchmarks (lm-eval) |
 | `arc_*.py`, `entropy_measure.py` (repo root) | Backward-compatibility shims re-exporting the old flat module names (deprecated) |
 | `tests/` | pytest suite (`tests/test_*.py`) + manual GPU evaluation script `tests/qwen35_server.py` |
-| `pyproject.toml` | Package metadata (`arc-sq`): `pip install -e ".[server,hub]"` gives the `arc_sq` package and the `arc` / `arc-server` CLI |
+| `pyproject.toml` | Package metadata for [`arc-sq`](https://pypi.org/project/arc-sq/) on PyPI: `pip install "arc-sq[server,hub]"` (or `-e ".[server,hub]"` from source) gives the `arc_sq` package and the `arc` / `arc-server` CLI |
 | `start_arc_server.sh`, `stop_arc_server.sh` | Background server launcher / stopper (logs in `logs/server_<port>.log`) |
 | `requirements.txt` | Python dependencies (core + server; optional extras listed in comments) |
 | `ARC_Qwen3.5_results.md` | Full experiment log and measured results (Arabic) |
