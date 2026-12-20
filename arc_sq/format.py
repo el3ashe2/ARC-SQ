@@ -17,6 +17,7 @@
 """
 import argparse
 import hashlib
+import importlib
 import inspect
 import json
 import mmap
@@ -1104,6 +1105,44 @@ def _instantiate_model(model_cls, cfg, dtype=torch.float16):
         return model_cls.from_config(cfg)
 
 
+_FLA_FALLBACK_MODULES = (
+    "transformers.models.qwen3_5.modeling_qwen3_5",
+    "transformers.models.qwen3_5_moe.modeling_qwen3_5_moe",
+    "transformers.models.qwen3_next.modeling_qwen3_next",
+)
+_FLA_FALLBACK_FUNCS = (
+    "torch_chunk_gated_delta_rule",
+    "torch_recurrent_gated_delta_rule",
+    "causal_conv1d_fn",
+    "causal_conv1d_update",
+)
+
+
+def _cpu_disable_fla_kernels(module_names=None):
+    """استبدال مسارات fla التريتونية بالتطبيق المرجعي (PyTorch) عند التشغيل على CPU.
+
+    طبقات الانتباه الخطي (GatedDeltaNet) في Qwen3.5/Qwen3Next تختار تلقائياً دوال
+    flash-linear-attention إن كانت مثبتة، حتى مع تنسورات CPU، فتفشل بـ
+    ``Pointer argument cannot be accessed from Triton (cpu tensor?)``.
+    نعيد ربط الأسماء في وحدة transformers إلى دوال ``torch_function`` الأصلية.
+    """
+    for modname in (module_names or _FLA_FALLBACK_MODULES):
+        try:
+            mod = importlib.import_module(modname)
+        except Exception:
+            continue
+        for name in _FLA_FALLBACK_FUNCS:
+            fn = getattr(mod, name, None)
+            if fn is None:
+                continue
+            try:
+                raw = inspect.getclosurevars(fn).nonlocals.get("torch_function")
+            except Exception:
+                raw = None
+            if raw is not None and raw is not fn:
+                setattr(mod, name, raw)
+
+
 def _model_classes(header):
     cfg_dict = header["config"]
     model_type = cfg_dict.get("model_type")
@@ -1483,6 +1522,8 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
     stats = {}
     path = Path(path)
     device = torch.device(device) if isinstance(device, str) else device
+    if device.type != "cuda":
+        _cpu_disable_fla_kernels()
 
     fh = open(path, "rb")
     try:
@@ -1661,6 +1702,8 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
     stats = {}
     path = Path(path)
     device = torch.device(device) if isinstance(device, str) else device
+    if device.type != "cuda":
+        _cpu_disable_fla_kernels()
 
     fh = open(path, "rb")
     try:

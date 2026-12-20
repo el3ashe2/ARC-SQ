@@ -121,3 +121,37 @@ def test_convert_defaults_are_v4():
     assert inspect.signature(arc_sq.api.convert).parameters["r_bits"].default == 6
     assert inspect.signature(arc_sq.format.save_arc_streaming).parameters["r_bits"].default == 6
     assert inspect.signature(arc_sq.format.save_arc).parameters["r_bits"].default == 6
+
+
+def test_cpu_disable_fla_kernels_restores_reference_impl():
+    """On CPU the transformers fla fallback wrapper must be replaced by the torch function."""
+    import types
+
+    import arc_sq.format as fmt
+
+    mod = types.ModuleType("_fake_qwen_mod")
+
+    def reference(x):
+        return ("ref", x)
+
+    def make_wrapper(torch_function):
+        implementation = lambda *a, **k: ("fla", a, k)  # noqa: E731
+        is_new_implementation = implementation is not torch_function
+
+        def wrapped(*args, **kwargs):
+            if not is_new_implementation and not False:
+                return torch_function(*args, **kwargs)
+            return implementation(*args, **kwargs)
+
+        return wrapped
+
+    mod.torch_chunk_gated_delta_rule = make_wrapper(reference)
+    mod.torch_recurrent_gated_delta_rule = make_wrapper(reference)
+    sys.modules[mod.__name__] = mod
+    try:
+        assert mod.torch_chunk_gated_delta_rule(1) == ("fla", (1,), {})
+        fmt._cpu_disable_fla_kernels([mod.__name__])
+        assert mod.torch_chunk_gated_delta_rule is reference
+        assert mod.torch_recurrent_gated_delta_rule is reference
+    finally:
+        sys.modules.pop(mod.__name__, None)
