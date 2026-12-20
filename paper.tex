@@ -77,7 +77,7 @@ TruthfulQA & 25.70\% & \textbf{26.07\%} & --- & --- \\
 \end{table}
 
 \section{Information-Theoretic Analysis}
-Measuring Shannon entropy $H(X) = -\sum P(x_i)\log_2 P(x_i)$ across the $514.8\text{M}$ codes of the dense linear streams in \texttt{Qwen1.5-MoE} (193 layers, 16-bit codes) yields $H \approx 15.70$ bits per code ($98.1\%$ coding efficiency, i.e. only $1.85\%$ theoretical headroom below 16 bits), confirming that the spherical parameterization distributes quantization levels near the information-theoretic limit (see \texttt{benchmarks/entropy\_moe\_v4.json} and \texttt{entropy\_measure.py}).
+Measuring Shannon entropy $H(X) = -\sum P(x_i)\log_2 P(x_i)$ across the $514.8\text{M}$ codes of the dense linear streams in \texttt{Qwen1.5-MoE} (193 layers, 16-bit codes) yields $H \approx 15.70$ bits per code ($98.1\%$ coding efficiency, i.e. only $1.85\%$ theoretical headroom below 16 bits), confirming that the spherical parameterization distributes quantization levels near the information-theoretic limit (see \texttt{benchmarks/entropy\_moe\_v4.json} and \texttt{arc\_sq/entropy.py}).
 
 \section{Limitations}
 All measurements were performed on a single NVIDIA RTX 2070 (8GB). Decoding is compute-bound by on-the-fly spherical dequantization rather than memory-bandwidth-bound, so peak throughput is below bandwidth-optimized 5-bit formats (e.g. \texttt{GGUF Q5\_K\_M}) despite comparable perplexity and size; the comparison in Table~2 is iso-bit in quality, not in speed. Zero-shot evaluation covers the tasks listed in Table~2 and was not run on the 9B model for every task.

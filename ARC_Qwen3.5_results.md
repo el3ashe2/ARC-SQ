@@ -3,6 +3,8 @@
 التاريخ: 2026-12-15 — الجهاز: HP Z400، Ubuntu، RTX 2070 8GB (7.60 GiB متاح)، 4 أنوية، 32GB RAM، SATA II SSD (~236 MB/s)، Python 3.10، torch 2.14.0+cu130، transformers 5.17.0، triton 3.8.0.
 ملاحظة: numba.cuda غير متاح على السيرفر (CUDA 13 بدون libnvvm)، لذلك الفك يتم بنواة **OpenAI Triton** (`arc_triton_gpu.py`) مع بديل PyTorch (`arc_torch_gpu.py`).
 
+> **تحديث v4.1:** نُقلت الوحدات إلى حزمة `arc_sq/` (مثل `arc_sq/format.py`، `arc_sq/triton_gpu.py`، `arc_sq/torch_gpu.py`، `arc_sq/server.py`، `arc_sq/generate.py`) و`tests/qwen35_server.py`. الأسماء القديمة المذكورة في هذا السجل التاريخي ما زالت تعمل عبر shims في جذر المستودع.
+
 ## 1) Qwen3.5-9B (المكافئ لـ qwen3.5:latest على Ollama)
 
 المصدر: Qwen/Qwen3.5-9B (bf16 safetensors، 19.3GB) — نفس أوزان Ollama الأصلية قبل تكميم Q4_K_M.
