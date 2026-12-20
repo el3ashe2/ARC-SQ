@@ -23,7 +23,7 @@ if [ -f "$PIDFILE" ]; then
   fi
 fi
 
-nohup python3 -u arc_server.py --arc "$ARC" --host "$HOST" --port "$PORT" \
+nohup python3 -u -m arc_sq.server --arc "$ARC" --host "$HOST" --port "$PORT" \
   --max-new-tokens "$MAXNEW" > "logs/server_${PORT}.log" 2>&1 < /dev/null &
 echo $! > "$PIDFILE"
 echo "started pid $(cat "$PIDFILE") on http://${HOST}:${PORT}/v1  (log: logs/server_${PORT}.log)"

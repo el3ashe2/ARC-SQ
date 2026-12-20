@@ -154,7 +154,7 @@ def download_model(model_id, models_dir):
 # 2) Pack
 # --------------------------------------------------------------------------
 def pack_arc(model_dir, arc_path, r_bits=6, extra_args="", stream_shards=False):
-    cmd = [sys.executable, "-m", "arc_format", "pack",
+    cmd = [sys.executable, "-m", "arc_sq.format", "pack",
            "--model", str(model_dir), "--out", str(arc_path),
            "--r-bits", str(r_bits), "--compress-lm-head", "--quant-embed"]
     if stream_shards:
@@ -176,7 +176,7 @@ def weight_error(model_dir, arc_path, hdr, device):
     import numpy as np
     import torch
     from safetensors import safe_open
-    import arc_format
+    from arc_sq import format as arc_format
 
     if hdr.get("zstd"):
         log("[weight_err] skipped (zstd-compressed payload)")
@@ -272,9 +272,9 @@ def eval_and_bench(arc_path, device, eval_tokens=4096, window=512, gen_tokens=64
     import numpy as np
     import torch
     import torch.nn.functional as F
-    from arc_format import load_arc_fused
-    from arc_fastgen import graph_generate
-    from arc_torch_gpu import ChunkedArcLinear
+    from arc_sq.format import load_arc_fused
+    from arc_sq.generate import graph_generate
+    from arc_sq.torch_gpu import ChunkedArcLinear
 
     res = {}
     t0 = time.perf_counter()
@@ -413,12 +413,9 @@ arc serve --arc ~/.cache/arc-sq/models/{arc_name} --host 0.0.0.0 --port 8092
 Python:
 
 ```python
-from arc_format import load_arc_fused
-from arc_fastgen import graph_generate
-model, tok, _ = load_arc_fused("~/.cache/arc-sq/models/{arc_name}", with_tokenizer=True, return_stats=True)
-ids = tok(["Explain ARC-SQ in one sentence."], return_tensors="pt").input_ids
-out, stats = graph_generate(model, ids, max_new_tokens=64, eos_token_id=tok.eos_token_id)
-print(tok.decode(out, skip_special_tokens=True))
+import arc_sq
+model = arc_sq.load("~/.cache/arc-sq/models/{arc_name}")
+print(model.chat("Explain ARC-SQ in one sentence."))
 ```
 
 ## License & attribution

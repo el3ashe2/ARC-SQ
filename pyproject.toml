@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arc-sq"
-version = "4.0.0"
+version = "4.1.0"
 description = "ARC-SQ: calibration-free 3D spherical vector quantization and fused Triton inference engine for LLMs, MoE, and diffusion models"
 readme = "README.MD"
 requires-python = ">=3.10"
@@ -31,6 +31,7 @@ moe = ["psutil", "zstandard"]
 eval = ["lm_eval", "huggingface_hub"]
 diffusion = ["diffusers", "Pillow"]
 hub = ["huggingface_hub"]
+dev = ["pytest>=7"]
 all = ["fastapi", "uvicorn", "psutil", "zstandard", "huggingface_hub"]
 
 [project.urls]
@@ -38,22 +39,17 @@ Homepage = "https://github.com/el3ashe2/ARC-SQ"
 Paper = "https://doi.org/10.6084/m9.figshare.35357518"
 
 [project.scripts]
-arc = "arc_format:main"
-arc-server = "arc_server:main"
+arc = "arc_sq.format:main"
+arc-server = "arc_sq.server:main"
 
-[tool.setuptools]
-py-modules = [
-    "arc_format",
-    "arc_lib",
-    "arc_fast",
-    "arc_fast_gpu",
-    "arc_fused_gpu",
-    "arc_triton_gpu",
-    "arc_torch_gpu",
-    "arc_fastgen",
-    "arc_server",
-    "arc_moe",
-    "arc_diffusion",
-    "entropy_measure",
-    "arc_eval",
+[tool.setuptools.packages.find]
+include = ["arc_sq*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+addopts = "-ra"
+markers = [
+    "gpu: requires a CUDA GPU and torch/triton (skipped otherwise)",
+    "slow: loads a real .arc model (skipped unless ARC_TEST_MODEL is set)",
 ]

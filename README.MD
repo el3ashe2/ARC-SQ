@@ -60,7 +60,8 @@ https://github.com/user-attachments/assets/217cba40-8cb5-4da3-978b-b7a666120c38
 ```bash
 git clone https://github.com/el3ashe2/ARC-SQ.git
 cd ARC-SQ
-pip install -e ".[server,hub]"     # installs the `arc` / `arc-server` commands
+pip install -e ".[server,hub]"     # installs the `arc` / `arc-server` commands and the `arc_sq` package
+# extras: [dev] = pytest, [moe] = psutil+zstandard, [eval] = lm_eval, [diffusion] = diffusers+Pillow
 # or just: pip install -r requirements.txt
 ```
 
@@ -73,11 +74,45 @@ arc serve --arc Qwen3.5-9B-arc.arc --host 0.0.0.0 --port 8092
 arc pull el3ashe2/Qwen3.5-9B-arc          # download a published .arc model from Hugging Face
 ```
 
+Or use it as a Python library:
+
+```python
+import arc_sq
+
+info = arc_sq.convert("Qwen/Qwen3.5-0.8B", "Qwen3.5-0.8B-arc.arc", r_bits=6)   # HF -> .arc
+print(info["compressed_mib"], "MiB")
+
+model = arc_sq.load("Qwen3.5-0.8B-arc.arc")              # == arc_sq.ARCModel(...)
+print(model.chat("What is 17*23?").content)
+
+for chunk in model.chat_stream("Explain why the sky is blue."):
+    print(chunk["text"], end="", flush=True)             # chunk["type"]: "content" | "reasoning"
+
+arc_sq.inspect("Qwen3.5-0.8B-arc.arc")["bits_per_weight"]  # header only, no model load
+arc_sq.serve("Qwen3.5-0.8B-arc.arc", port=8092)            # OpenAI-compatible server
+```
+
+| Symbol | Description |
+| :--- | :--- |
+| `arc_sq.convert(source, output=None, **kw)` | Convert a Hugging Face model (local path or model id) to a single `.arc` file; returns file info |
+| `arc_sq.load(path, device="cuda", **kw)` / `arc_sq.ARCModel` | Load a `.arc` model: `.chat()`, `.chat_stream()`, `.generate()`, `.generate_stream()`, `.warmup()`, context manager |
+| `arc_sq.inspect(path)` / `arc_sq.inspect_arc(path)` | Read the `.arc` header (layers, bits/weight, tokenizer, flags) without loading weights |
+| `arc_sq.serve(arc, host, port, **kw)` | Start the OpenAI-compatible HTTP server programmatically |
+| `arc_sq.codec` | Pure-NumPy codec: `pack_arc_layer()`, `unpack_arc_numpy()`, `DIR_TABLE` (no torch needed) |
+| `arc_sq.format` | Low-level `.arc` container: `save_arc_streaming()`, `load_arc()`, `load_arc_fused()`, `pack_arc_layer()` |
+| `arc_sq.triton_gpu`, `arc_sq.torch_gpu`, `arc_sq.fused_gpu`, `arc_sq.fast_gpu`, `arc_sq.fast` | Compute backends (fused Triton kernels, pure PyTorch, Numba-CUDA, NumPy reference) |
+| `arc_sq.generate`, `arc_sq.server`, `arc_sq.moe`, `arc_sq.diffusion`, `arc_sq.eval`, `arc_sq.entropy` | CUDA-Graph decoder, HTTP server, MoE, diffusion, evaluation, entropy measurement |
+
+> **Migrating from the flat scripts:** modules moved into the `arc_sq` package in v4.1. The old top-level
+> names (`arc_format.py`, `arc_lib.py`, `arc_fastgen.py`, `arc_server.py`, …) still exist in the repository as
+> thin shims, so `python arc_format.py pack ...`, `import arc_format` and `import arc_lib` keep working;
+> new code should import from `arc_sq`.
+
 Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8` on an RTX 2070 8GB. A CUDA GPU is strongly recommended; CPU (`--device cpu`) works only as a slow reference.
 
 ### 1. Convert a Hugging Face model to `.arc`
 
-`arc pack` (same as `python arc_format.py pack`) streams the safetensors shards directly into a single `.arc` file (model + tokenizer), so you do not need to load the full model in RAM.
+`arc pack` (same as `python -m arc_sq.format pack`) streams the safetensors shards directly into a single `.arc` file (model + tokenizer), so you do not need to load the full model in RAM.
 
 > **Input requirement — original 16-bit checkpoints only.** ARC-SQ is a *lossless-format* compression of the original weights, so it must always start from the **original FP16 / BF16 (or FP32) safetensors** checkpoint published by the model author (e.g. `Qwen/Qwen3.5-4B`, `Qwen/Qwen3.5-9B`). **Never** run it on an already-compressed repo (GGUF, GPTQ, AWQ, FP8, INT4/INT8, bitsandbytes, compressed-tensors, …): you would be re-compressing quantization noise and the result is meaningless. `arc pack` is built for original checkpoints only — it rebuilds the architecture on the `meta` device from `config.json` and looks up each original `*.weight` tensor in the safetensors shards, so GPTQ/AWQ/GGUF repos fail on their own (missing `qweight`/`qzeros` keys → `KeyError`, or no `.safetensors` → `FileNotFoundError`). The only check it needs is a per-tensor one: a `*.weight` whose safetensors dtype is not `FP16`/`BF16`/`FP32` (e.g. FP8 `F8_E4M3` or bnb `U8`, which keep the same key name but would be cast without their scale) is refused with a clear error; `--no-streaming` also refuses a `config.json` that has a `quantization_config` (override for experiments only: `ARC_ALLOW_NON_16BIT=1`).
 
@@ -85,7 +120,7 @@ Tested with Python 3.10, CUDA 13, `torch 2.14`, `transformers 5.x`, `triton 3.8`
 # Qwen3.5-9B — exact recipe behind the 6.51 GiB / 12.39 PPL row above (~9 min, ~20 GB disk for the HF download)
 arc pack --model Qwen/Qwen3.5-9B --out Qwen3.5-9B-arc.arc \
   --r-bits 6 --compress-lm-head --quant-embed
-# (equivalent without pip install: python arc_format.py pack ...)
+# (equivalent without pip install: python -m arc_sq.format pack ...)
 
 # Qwen3.5-0.8B (~1 min)
 arc pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
@@ -108,7 +143,7 @@ arc pack --model Qwen/Qwen3.5-0.8B --out Qwen3.5-0.8B-arc.arc \
 | `--no-streaming` | load the whole model in RAM first (needs ~2x model size RAM) |
 
 Notes:
-- MoE models (Qwen1.5-MoE etc.) are detected automatically: 3D expert tensors are compressed per expert and loaded on demand (see `arc_moe.py`).
+- MoE models (Qwen1.5-MoE etc.) are detected automatically: 3D expert tensors are compressed per expert and loaded on demand (see `arc_sq/moe.py`).
 - **Huge MoE models with lookup tables (Qwen4-35B-A3B and similar):** the packer supports
   - *fused 3D experts* (`gate_up_proj` / `down_proj` of shape `[num_experts, …]`, no per-expert `.weight` keys) — compressed per expert into the normal expert region;
   - *lookup tables* (`ngram_embedding` / `lookup_table`, e.g. Qwen4's PLE n-gram table) — stored separately in the header's `lookup_tables` section as per-row Q8 (`int8` rows + `float32` scales) instead of being loaded as a regular embedding;
@@ -132,14 +167,14 @@ Notes:
 - The output is a single portable `.arc` file; nothing else is needed to run it.
 - Check the result with the evaluation script:
   ```bash
-  python test_qwen35_server.py --model Qwen/Qwen3.5-9B --arc Qwen3.5-9B-arc.arc \
+  python tests/qwen35_server.py --model Qwen/Qwen3.5-9B --arc Qwen3.5-9B-arc.arc \
     --skip-pack --skip-orig --skip-ollama --compress-lm-head --quant-embed --report report_9b_v4.json
   ```
 
 ### 2. Run the OpenAI-compatible server
 
 ```bash
-# foreground (same as: python arc_server.py --arc ...)
+# foreground (same as: python -m arc_sq.server --arc ...)
 arc serve --arc Qwen3.5-9B-arc.arc --host 0.0.0.0 --port 8092
 
 # or background helper (PID + logs in logs/server_<port>.log)
@@ -290,21 +325,26 @@ Or open [`notebooks/ARC_SQ_Colab.ipynb`](notebooks/ARC_SQ_Colab.ipynb) in Colab:
 
 | Path | Description |
 | :--- | :--- |
-| `arc_format.py` | `.arc` format: pack / load / streaming, ARC v4 (`--r-bits 6`) and v3 (`--codes16`), Q8 embedding, lm_head compression |
-| `arc_lib.py` | Shared constants, codebook tables and high-level helpers |
-| `arc_fast.py` | Numba CPU kernel (reference / CPU decode) |
-| `arc_fast_gpu.py`, `arc_fused_gpu.py` | Legacy Numba-CUDA kernels kept as fallback (imported by `arc_format.py`) |
-| `arc_triton_gpu.py` | Fused Triton kernels: split-K vector GEMV, element GEMV, tile unpack |
-| `arc_torch_gpu.py` | Pure PyTorch GPU backend (`TorchArcLinear`, `ChunkedArcLinear`, `Q8Embedding`) |
-| `arc_fastgen.py` | Decode engine with CUDA Graph + `StaticCache` (greedy / streaming) |
-| `arc_server.py` | OpenAI-compatible streaming API server (`/v1`) |
-| `pyproject.toml` | Python package metadata: `pip install -e ".[server,hub]"` gives the `arc` CLI (`pack` / `chat` / `serve` / `pull`) |
+| `arc_sq/__init__.py` | Public Python API (`arc_sq.load`, `convert`, `inspect`, `serve`, `ARCModel`, `__version__`) |
+| `arc_sq/header.py` | Torch-free `.arc` header reader (`inspect_arc`, `read_arc_header`) |
+| `arc_sq/codec.py` | Torch-free NumPy codec: codebook `DIR_TABLE`, `pack_arc_layer()`, `unpack_arc_numpy()` |
+| `arc_sq/format.py` | `.arc` container: pack / load / streaming, ARC v4 (`--r-bits 6`) and v3 (`--codes16`), Q8 embedding, lm_head compression, `arc` CLI |
+| `arc_sq/api.py` | High-level `ARCModel` (chat / streaming / generate), `convert()`, `load()` |
+| `arc_sq/fast.py` | Bit packing + NumPy / Numba CPU reference unpacker |
+| `arc_sq/fast_gpu.py`, `arc_sq/fused_gpu.py` | Legacy Numba-CUDA kernels kept as fallback |
+| `arc_sq/triton_gpu.py` | Fused Triton kernels: split-K vector GEMV, element GEMV, tile unpack |
+| `arc_sq/torch_gpu.py` | Pure PyTorch GPU backend (`TorchArcLinear`, `ChunkedArcLinear`, `Q8Embedding`) |
+| `arc_sq/generate.py` | Decode engine with CUDA Graph + `StaticCache` (greedy / streaming) |
+| `arc_sq/server.py` | OpenAI-compatible streaming API server (`/v1`), `serve()` helper |
+| `arc_sq/moe.py` | MoE support: expert tensors packed as 3D ARC tensors, Direct Top-K, Zstd streams |
+| `arc_sq/diffusion.py` | Diffusion UNet compression (`SDXL-Turbo`, 743 layers) |
+| `arc_sq/entropy.py` | Shannon entropy measurement of ARC code streams (handles Zstd payloads) |
+| `arc_sq/eval.py` | Evaluation: PPL, Weight Err%, zero-shot benchmarks (lm-eval) |
+| `arc_*.py`, `entropy_measure.py` (repo root) | Backward-compatibility shims re-exporting the old flat module names (deprecated) |
+| `tests/` | pytest suite (`tests/test_*.py`) + manual GPU evaluation script `tests/qwen35_server.py` |
+| `pyproject.toml` | Package metadata (`arc-sq`): `pip install -e ".[server,hub]"` gives the `arc_sq` package and the `arc` / `arc-server` CLI |
 | `start_arc_server.sh`, `stop_arc_server.sh` | Background server launcher / stopper (logs in `logs/server_<port>.log`) |
 | `requirements.txt` | Python dependencies (core + server; optional extras listed in comments) |
-| `arc_moe.py` | MoE support: expert tensors packed as 3D ARC tensors, Direct Top-K, Zstd streams |
-| `arc_diffusion.py` | Diffusion UNet compression (`SDXL-Turbo`, 743 layers) |
-| `entropy_measure.py` | Shannon entropy measurement of ARC code streams (handles Zstd payloads) |
-| `test_qwen35_server.py`, `arc_eval.py` | Evaluation scripts: PPL, Weight Err%, zero-shot benchmarks (lm-eval) |
 | `ARC_Qwen3.5_results.md` | Full experiment log and measured results (Arabic) |
 | `paper.tex` | LaTeX source of the ARC-SQ paper (DOI: 10.6084/m9.figshare.35357518) |
 | `benchmarks/` | Final JSON reports for v4 (0.8B, 9B, MoE, vision, entropy) |

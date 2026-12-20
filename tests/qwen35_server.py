@@ -9,19 +9,25 @@
 """
 import argparse
 import json
+import sys
 import time
 import urllib.request
 from pathlib import Path
+
+# allow running from a source checkout without `pip install -e .`
+_ROOT = Path(__file__).resolve().parent.parent
+if str(_ROOT) not in sys.path:
+    sys.path.insert(0, str(_ROOT))
 
 import numpy as np
 import torch
 import torch.nn.functional as F
 
-import arc_format
-from arc_format import load_arc_fused, save_arc_streaming
-from arc_torch_gpu import TorchArcUnpacker
-from arc_fast import build_dir_table
-from arc_fast_gpu import numba_cuda_ok
+from arc_sq import format as arc_format
+from arc_sq.format import load_arc_fused, save_arc_streaming
+from arc_sq.torch_gpu import TorchArcUnpacker
+from arc_sq.fast import build_dir_table
+from arc_sq.fast_gpu import numba_cuda_ok
 
 from transformers import AutoTokenizer, AutoConfig
 import transformers
@@ -370,7 +376,7 @@ def main():
                 res["ans_arc"][tag] = ask_offload(model_arc, tok_arc, p, device, lm_head_w, args.max_new)
                 print(f"  [{tag}] {res['ans_arc'][tag][:300]!r}", flush=True)
         else:
-            from arc_torch_gpu import ChunkedArcLinear
+            from arc_sq.torch_gpu import ChunkedArcLinear
             chunked_head = isinstance(model_arc.lm_head, ChunkedArcLinear)
             if chunked_head:
                 # تسخين prefill/lm_head: نافذة واحدة غير محسوبة لترجمة نوى Triton (codes16) قبل القياس
