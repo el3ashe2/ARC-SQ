@@ -16,7 +16,7 @@
 \maketitle
 
 \begin{abstract}
-Post-training quantization (PTQ) methods for large neural networks typically rely on scalar uniform/non-uniform grids, heavy calibration datasets (e.g., GPTQ, AWQ), or high-dimensional lookup codebooks (e.g., AQLM, QuIP\#). In this work, we introduce \textbf{ARC-SQ (Analytical Geodesic Spherical Vector Quantization)}, a closed-form, zero-calibration, codebook-free vector quantization method. ARC-SQ groups every three channel-aligned weights into a 3D vector $\mathbf{v} = (x, y, z) \in \mathbb{R}^3$ and projects them onto a unit sphere parameterized analytically via a continuous geodesic arc thread ($\cos\phi \in [-1, 1]$), an azimuth angle ($\theta \in [-\pi, \pi]$), and a block-scaled Euclidean radius ($R$). Using a pure 16-bit representation (\texttt{5+5+6} bits per triple, $5.33$ bits/weight for the code stream and $5.67$ bits/weight including block scales) paired with custom split-K Triton kernels and CUDA Graph execution, ARC-SQ achieves $\sim 5.67\%\text{--}5.78\%$ relative weight reconstruction error across Dense LLMs (\texttt{Qwen3.5-9B}), Mixture-of-Experts (\texttt{Qwen1.5-MoE-A2.7B}), and Diffusion UNets (\texttt{SDXL-Turbo}). On an NVIDIA RTX 2070 (8GB), ARC-SQ runs \texttt{Qwen3.5-9B} at \textbf{32.8 tokens/sec decode} inside ~6.9 GiB VRAM and \texttt{Qwen3.5-0.8B} at \textbf{136.1 tokens/sec decode} (67.4 tokens/sec end-to-end), while matching \texttt{GGUF Q5\_K\_M} on zero-shot reasoning benchmarks (\texttt{AI2 ARC}, \texttt{MMLU}).
+Post-training quantization (PTQ) methods for large neural networks typically rely on scalar uniform/non-uniform grids, heavy calibration datasets (e.g., GPTQ, AWQ), or high-dimensional lookup codebooks (e.g., AQLM, QuIP\#). In this work, we introduce \textbf{ARC-SQ (Analytical Geodesic Spherical Vector Quantization)}, a closed-form, zero-calibration, codebook-free vector quantization method. ARC-SQ groups every three channel-aligned weights into a 3D vector $\mathbf{v} = (x, y, z) \in \mathbb{R}^3$ and projects them onto a unit sphere parameterized analytically via a continuous geodesic arc thread ($\cos\phi \in [-1, 1]$), an azimuth angle ($\theta \in [-\pi, \pi]$), and a block-scaled Euclidean radius ($R$). Using a pure 16-bit representation (\texttt{5+5+6} bits per triple, $5.33$ bits/weight for the code stream and $5.67$ bits/weight including block scales) paired with custom split-K Triton kernels and CUDA Graph execution, ARC-SQ achieves $\sim 5.67\%\text{--}5.78\%$ relative weight reconstruction error across Dense LLMs (\texttt{Qwen3.5-9B}), Mixture-of-Experts (\texttt{Qwen1.5-MoE-A2.7B}), and Diffusion UNets (\texttt{SDXL-Turbo}). On an NVIDIA RTX 2070 (8GB), ARC-SQ runs \texttt{Qwen3.5-9B} at \textbf{32.8 tokens/sec decode} inside ~6.9 GiB VRAM and \texttt{Qwen3.5-0.8B} at \textbf{136.1 tokens/sec decode} (67.4 tokens/sec end-to-end), while matching \texttt{GGUF Q5\_K\_M} on zero-shot reasoning benchmarks (\texttt{AI2 ARC}, \texttt{MMLU}). A dense-only v5 extension adds 4D Hopf hyperspherical H4 codes, analytical mixed precision, and a quantized ARC-KV cache: on the same GPU, \texttt{Qwen3.5-0.8B} shrinks to 723.6 MiB at 4.501 bits/weight with 10.19\% weight error, WikiText-2 PPL 27.35, 122.2 tok/s decode, and 3,209.8 tok/s prefill, while matching or slightly exceeding the original FP16 model on zero-shot ARC-Easy, ARC-Challenge, and MMLU letter-logit benchmarks.
 \end{abstract}
 
 \section{Introduction}
@@ -74,6 +74,29 @@ AI2 ARC-Combined & \textbf{48.22\%} & 47.76\% & 66.63\% & \textbf{66.97\%} \\
 ARC-Easy & \textbf{57.19\%} & 55.96\% & --- & --- \\
 MMLU (Validation) & \textbf{31.52\%} & 31.20\% & --- & --- \\
 TruthfulQA & 25.70\% & \textbf{26.07\%} & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{ARC-SQ v5: 4D Hyperspherical Codes, Analytical Mixed Precision, and ARC-KV}
+We additionally evaluate a dense-only v5 prototype on \texttt{Qwen3.5-0.8B}. Instead of 3D triples, v5 groups every four channel-aligned weights into a 4D vector and encodes it with a Hopf/hyperspherical H4 code $(\theta_1, \theta_2, \phi, R)$ decoded through closed-form arc-cosine tables. A uint16 low stream and a packed high-bit stream carry 16, 19, or 20 bits per 4D vector (4.125, 4.875, or 5.125 bits/weight including block radii), and a D4 lattice codec is also implemented. An analytical per-layer sensitivity score based on weight statistics and projection priors, with no calibration data, assigns 19-bit (\texttt{h4\_19}) or 16-bit (\texttt{h4\_16}) modes under a global bit target. A quantized ARC-KV cache applies the same H4 codes to full-attention K/V states while keeping linear-attention states in FP16.
+
+At a 4.50 bits/weight target, v5 packs \texttt{Qwen3.5-0.8B} into 723.63 MiB (4.501 bits/weight, 14.0\% smaller than v4's 841.6 MiB), with 10.19\% weight reconstruction error and WikiText-2 PPL 27.35 (v4: 26.00; original: 25.01). On the same RTX 2070, decode reaches 122.2 tok/s with CUDA Graph execution, and prefill reaches 3,209.8 tok/s for a 512-token prompt (3,168.9 tok/s for batch $4\times128$). Single-token decode uses a fused Triton H4 GEMV; the prefill path dequantizes each layer into one reused FP16 scratch buffer and calls cuBLAS GEMM. The fully-fused W5A16 and W16A16 Triton GEMM kernels are numerically verified ($<5\times10^{-4}$ relative error) but were slower than cuBLAS on this GPU (101 and 657 GMAC/s versus 5,395 GMAC/s for the scratch+cuBLAS path at $M=512$).
+
+On zero-shot letter-logit evaluation over all test questions (protocol: prompt ending in ``Answer:'', argmax over option-letter logits; TruthfulQA choices deterministically shuffled), v5 obtains ARC-Easy 78.87\% versus 77.95\% for the original FP16 model, ARC-Challenge 62.37\% versus 60.67\%, MMLU 47.44\% versus 46.67\%, HellaSwag 36.16\% versus 36.39\%, and TruthfulQA 38.56\% versus 38.07\%. The complete question, answer, probability, and correctness records are in the repository's v5 benchmark report. ARC-KV on an 11-token prompt matched 16/16 greedy tokens with \texttt{h4\_20} while reducing full-attention KV memory from 319,488 to 102,336 bytes (3.12$\times$).
+
+\begin{table}[h]
+\centering
+\caption{ARC-SQ v5, ARC-SQ v4, and original FP16 on all zero-shot test questions (Qwen3.5-0.8B, letter-logit protocol)}
+\begin{tabular}{lcccc}
+\toprule
+\textbf{Benchmark} & \textbf{Questions} & \textbf{v5 (4.50 b/w)} & \textbf{Original FP16} & \textbf{v4 (5.67 b/w)} \\
+\midrule
+ARC-Easy (test) & 2,376 & \textbf{78.87\%} & 77.95\% & 75.88\% \\
+ARC-Challenge (test) & 1,172 & \textbf{62.37\%} & 60.67\% & 61.09\% \\
+MMLU (test) & 14,042 & \textbf{47.44\%} & 46.67\% & 45.89\% \\
+HellaSwag (validation) & 10,042 & 36.16\% & \textbf{36.39\%} & 30.49\% \\
+TruthfulQA MC1 (validation) & 817 & 38.56\% & 38.07\% & \textbf{41.25\%} \\
 \bottomrule
 \end{tabular}
 \end{table}

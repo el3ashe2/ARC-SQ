@@ -1,0 +1,13 @@
+{
+  "model": "orig",
+  "task": "hellaswag",
+  "protocol": "zero-shot letter logit at final prompt position (single forward, prompt ends 'Answer:')",
+  "n": 10042,
+  "correct": 3654,
+  "accuracy": 0.3639,
+  "elapsed_s": 349.9,
+  "tokens_scored": 1941693,
+  "tokens_per_s": 5549.8,
+  "max_prompt_tokens": 376,
+  "by_subject": {}
+}

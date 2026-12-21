@@ -26,13 +26,13 @@ Submodules: :mod:`arc_sq.format` (.arc container + pack/load), :mod:`arc_sq.api`
 (``ARCModel``), :mod:`arc_sq.generate` (CUDA Graph decoder), :mod:`arc_sq.server`
 (OpenAI-compatible HTTP server), :mod:`arc_sq.triton_gpu` / :mod:`arc_sq.torch_gpu`
 (compute backends), :mod:`arc_sq.moe`, :mod:`arc_sq.diffusion`, :mod:`arc_sq.eval`,
-:mod:`arc_sq.entropy`.
+:mod:`arc_sq.entropy`. V5 additions: :mod:`arc_sq.v5` (H4/D4 codecs, mixed precision, KV helpers), :mod:`arc_sq.v5_kernels` (Triton kernels), :mod:`arc_sq.v5_runtime` (fused V5 loader and ARC-KV cache), :mod:`arc_sq.cpu_kernels` (C++ CPU kernels).
 """
 from __future__ import annotations
 
 import importlib
 
-__version__ = "4.2.1"
+__version__ = "5.0.0"
 
 # public name -> (submodule, attribute)
 _LAZY = {

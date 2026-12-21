@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "arc-sq"
-version = "4.2.1"
+version = "5.0.0"
 description = "ARC-SQ: calibration-free 3D spherical vector quantization and fused Triton inference engine for LLMs, MoE, and diffusion models"
 readme = "README.MD"
 requires-python = ">=3.10"

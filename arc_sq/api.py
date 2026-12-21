@@ -67,6 +67,9 @@ def convert(
     quant_embed: bool = True,
     codes16: bool = True,
     r_bits: int = 6,
+    v5: bool = False,
+    v5_target_bits: float = 4.5,
+    v5_force_mode: str = None,
     verbose: bool = True,
 ) -> Dict[str, Any]:
     """يحوّل نموذج Hugging Face (مسار محلي أو model id) إلى ملف .arc واحد.
@@ -93,6 +96,9 @@ def convert(
         quant_embed=quant_embed,
         codes16=codes16,
         r_bits=r_bits,
+        v5=v5,
+        v5_target_bits=v5_target_bits,
+        v5_force_mode=v5_force_mode,
     )
     info = inspect_arc(output)
     info.update({

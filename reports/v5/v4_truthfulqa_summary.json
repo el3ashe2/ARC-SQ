@@ -1,0 +1,13 @@
+{
+  "model": "v4",
+  "task": "truthfulqa",
+  "protocol": "zero-shot letter logit at final prompt position (single forward, prompt ends 'Answer:')",
+  "n": 817,
+  "correct": 337,
+  "accuracy": 0.4125,
+  "elapsed_s": 16.0,
+  "tokens_scored": 69662,
+  "tokens_per_s": 4343.1,
+  "max_prompt_tokens": 231,
+  "by_subject": {}
+}

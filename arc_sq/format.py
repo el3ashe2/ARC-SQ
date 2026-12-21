@@ -56,6 +56,7 @@ from .torch_gpu import (
 from .triton_gpu import TritonArcUnpacker, triton_ok
 
 from .header import MAGIC
+from . import v5 as _v5
 
 FORMAT_VERSION = 1
 
@@ -365,7 +366,9 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                        local_files_only=False, verbose=True,
                        compress_lm_head=False, quant_embed=False, codes16=False,
                        r_bits=6, compress_experts=True, zstd_compress=False,
-                       zstd_level=3, stream_shards=False):
+                       zstd_level=3, stream_shards=False,
+                       v5=False, v5_target_bits=4.5, v5_force_mode=None,
+                       v5_low_mode="h4_16", v5_high_mode="h4_19"):
     """يقرأ أوزان النموذج طبقة بطبقة من safetensors ويحزمها في .arc مباشرة.
 
     compress_lm_head=True: يضغط lm_head أيضاً بـ arc_t5r5 (كطبقة Linear عادية).
@@ -436,6 +439,13 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
                         and int(p.shape[0]) == int(num_experts_cfg))):
                 expert_params.append((name, p))
     expert_keys = {name for name, _ in expert_params}
+    if v5:
+        if stream_shards:
+            raise SystemExit("--v5 does not support --stream-shards yet; download the checkpoint locally first")
+        if expert_params:
+            raise SystemExit("--v5 currently supports dense models only (3D expert params found)")
+        if v5_force_mode is not None and v5_force_mode not in _v5.ALL_MODES:
+            raise SystemExit(f"unknown --v5-mode {v5_force_mode}; choose from {sorted(_v5.ALL_MODES)}")
 
     # فهرس ملفات safetensors (واحد أو عدة shards) — مع --stream-shards تُنزَّل الشاردات عند الحاجة فقط
     _shards_dir = src / "_arc_shards"
@@ -599,6 +609,48 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
 
     try:
         layers = []
+        v5_stats = {}
+        v5_scores = {}
+        v5_modes = {}
+        v5_avg_bits = 0.0
+        if v5:
+            # pass 1: analytical sensitivity from the weights only (no calibration data)
+            t_sens = time.perf_counter()
+            for name, mod in linear_mods:
+                src_t = get_source_tensor(name + ".weight")
+                if src_t is None and name == "lm_head":
+                    for alt in ("model.language_model.embed_tokens.weight", "model.embed_tokens.weight"):
+                        src_t = get_source_tensor(alt)
+                        if src_t is not None:
+                            break
+                if src_t is None:
+                    raise KeyError(f"Weight missing from safetensors: {name}.weight")
+                w_stat = src_t.detach().to(device="cpu", dtype=torch.float32).numpy()
+                v5_stats[name] = _v5.weight_sensitivity(w_stat, name)
+                del w_stat, src_t
+            v5_scores = _v5.score_layers(v5_stats)
+            if v5_force_mode is not None:
+                v5_modes = {nm: v5_force_mode for nm in v5_stats}
+            else:
+                v5_modes = _v5.analytical_mixed_precision(
+                    v5_stats, target_bits=float(v5_target_bits),
+                    low_mode=v5_low_mode, high_mode=v5_high_mode,
+                )
+            tot_n = sum(int(s["n"]) for s in v5_stats.values())
+            v5_avg_bits = sum(
+                _v5.mode_bits_per_weight(v5_modes[nm]) * int(v5_stats[nm]["n"])
+                for nm in v5_stats
+            ) / max(1, tot_n)
+            if verbose:
+                counts = {}
+                for m in v5_modes.values():
+                    counts[m] = counts.get(m, 0) + 1
+                print(
+                    f"  v5 analytical mixed precision: target {float(v5_target_bits):.3f} | "
+                    f"achieved {v5_avg_bits:.3f} bits/w | modes {counts} "
+                    f"({time.perf_counter() - t_sens:.1f}s)",
+                    flush=True,
+                )
         t_pack = time.perf_counter()
         for i, (name, mod) in enumerate(linear_mods):
             out_dim, in_dim = (int(v) for v in mod.weight.shape)
@@ -612,29 +664,67 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             if src_t is None:
                 raise KeyError(f"Weight missing from safetensors: {name}.weight")
             w = src_t.detach().to(device="cpu", dtype=torch.float32).contiguous().numpy()
-            p = pack_arc_layer(w, codes16=codes16, r_bits=r_bits)
+            if v5:
+                mode = v5_modes[name]
+                p = _v5.pack_layer_v5(w, mode)
+            else:
+                p = pack_arc_layer(w, codes16=codes16, r_bits=r_bits)
             del w, src_t
             stream = np.ascontiguousarray(p["stream"], dtype=np.uint8)
             stream_padded = np.zeros(stream.size + 128, dtype=np.uint8)
             stream_padded[: stream.size] = stream
             s_off, s_size = write_blob_bytes(memoryview(stream_padded).cast("B"))
-            r_max32 = np.ascontiguousarray(p["r_max"], dtype=np.float32)
-            r_off, r_size = write_blob_bytes(memoryview(r_max32).cast("B"))
-            layers.append(
-                {
-                    "name": name,
-                    "shape": list(p["shape"]),
-                    "nv": p["nv"],
-                    "n": p["n"],
-                    "pad": p["pad"],
-                    "stream_off": s_off,
-                    "stream_size": s_size,
-                    "rmax_off": r_off,
-                    "rmax_size": r_size,
-                    "code_bits": p["code_bits"],
-                    "r_bits": int(r_bits),
-                }
-            )
+            if v5:
+                hi = np.ascontiguousarray(p.get("hi", np.zeros(0, dtype=np.uint8)), dtype=np.uint8)
+                if hi.size:
+                    hi_padded = np.zeros(hi.size + 128, dtype=np.uint8)
+                    hi_padded[: hi.size] = hi
+                    h_off, h_size = write_blob_bytes(memoryview(hi_padded).cast("B"))
+                else:
+                    h_off, h_size = 0, 0
+                rmax16 = np.ascontiguousarray(p["rmax"], dtype=np.float16)
+                r_off, r_size = write_blob_bytes(memoryview(rmax16).cast("B"))
+                layers.append(
+                    {
+                        "name": name,
+                        "shape": list(p["shape"]),
+                        "nv": p["nv"],
+                        "n": p["n"],
+                        "pad": p["pad"],
+                        "v5_mode": mode,
+                        "stream_off": s_off,
+                        "stream_size": s_size,
+                        "hi_off": h_off,
+                        "hi_size": h_size,
+                        "rmax_off": r_off,
+                        "rmax_size": r_size,
+                        "code_bits": p["code_bits"],
+                        "r_bits": 0,
+                        "r_groups": int(p.get("r_groups", _v5.V5_R_GROUPS)),
+                        "bits_per_weight": float(p["bits_per_weight"]),
+                        "sensitivity": round(float(v5_scores.get(name, 0.0)), 5),
+                        "kurtosis": round(float(v5_stats[name]["kurtosis"]), 4),
+                        "anisotropy": round(float(v5_stats[name]["anisotropy"]), 4),
+                    }
+                )
+            else:
+                r_max32 = np.ascontiguousarray(p["r_max"], dtype=np.float32)
+                r_off, r_size = write_blob_bytes(memoryview(r_max32).cast("B"))
+                layers.append(
+                    {
+                        "name": name,
+                        "shape": list(p["shape"]),
+                        "nv": p["nv"],
+                        "n": p["n"],
+                        "pad": p["pad"],
+                        "stream_off": s_off,
+                        "stream_size": s_size,
+                        "rmax_off": r_off,
+                        "rmax_size": r_size,
+                        "code_bits": p["code_bits"],
+                        "r_bits": int(r_bits),
+                    }
+                )
             if verbose and ((i + 1) % 24 == 0 or i + 1 == len(linear_mods)):
                 print(
                     f"  packed {i + 1}/{len(linear_mods)} layers "
@@ -959,6 +1049,21 @@ def save_arc_streaming(model_id, path, tokenizer=None, with_tokenizer=True,
             "compressed_bytes": compressed_bytes,
             "payload_bytes": payload_off,
         }
+        if v5:
+            header["format"] = _v5.V5_FORMAT
+            header["version"] = _v5.V5_VERSION
+            header["arc_params"] = {
+                "v5": True,
+                "r_groups": _v5.V5_R_GROUPS,
+                "target_bits": float(v5_target_bits),
+                "avg_bits_per_weight": float(v5_avg_bits),
+                "low_mode": v5_low_mode,
+                "high_mode": v5_high_mode,
+                "force_mode": v5_force_mode,
+                "modes": {m: sum(1 for x in v5_modes.values() if x == m)
+                          for m in sorted(set(v5_modes.values()))},
+                "specs": {k: list(v) for k, v in _v5.H4_MODES.items()},
+            }
         gen_file = src / "generation_config.json"
         if gen_file.exists():
             try:
@@ -1533,7 +1638,7 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
             raise ValueError(f"Not an .arc file: bad magic {magic!r}")
         (header_len,) = struct.unpack("<Q", fh.read(8))
         header = json.loads(fh.read(header_len).decode("utf-8"))
-        if header.get("version") != FORMAT_VERSION:
+        if header.get("version") not in (FORMAT_VERSION, _v5.V5_VERSION):
             raise ValueError(f"Unsupported .arc version: {header.get('version')}")
         payload_start = fh.tell()
         payload_bias = _payload_bias(payload_start, header)
@@ -1563,41 +1668,77 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
         comp_bytes = header["compressed_bytes"]
         if header.get("expert_params"):
             raise RuntimeError("load_arc (legacy) does not support 3D expert params; use load_arc_fused")
-        gpu_comp, _cpu_comp, _pb = _load_comp_streams(fh, payload_start, header, device)
+        is_v5 = header.get("format") == _v5.V5_FORMAT
+        mods = dict(model.named_modules())
+        if is_v5:
+            gpu_comp = None
+            with torch.no_grad():
+                for layer in header["layers"]:
+                    out = mods[layer["name"]].weight
+                    rows = int(layer["shape"][0])
+                    s_buf = torch.empty(int(layer["stream_size"]), dtype=torch.uint8)
+                    _read_exact(fh, payload_bias + int(layer["stream_off"]), s_buf.numpy())
+                    r_buf = torch.empty(int(layer["rmax_size"]), dtype=torch.uint8)
+                    _read_exact(fh, payload_bias + int(layer["rmax_off"]), r_buf.numpy())
+                    rmax_t = r_buf.view(torch.float16).to(torch.float32).to(device)
+                    if int(layer.get("hi_size", 0)) > 0:
+                        h_buf = torch.empty(int(layer["hi_size"]), dtype=torch.uint8)
+                        _read_exact(fh, payload_bias + int(layer["hi_off"]), h_buf.numpy())
+                        hi_t = h_buf.to(device)
+                    else:
+                        hi_t = None
+                    if layer["v5_mode"] in _v5.H4_MODES:
+                        stream_t = s_buf.to(device).view(torch.int16)
+                        _v5.unpack_h4_torch(out, stream_t, hi_t, rmax_t,
+                                            layer["v5_mode"], rows, 0)
+                    else:
+                        pd = {
+                            "mode": layer["v5_mode"],
+                            "stream": s_buf.numpy(),
+                            "rmax": r_buf.view(torch.float16).numpy(),
+                            "nv": int(layer["nv"]), "n": int(layer["n"]),
+                            "shape": tuple(layer["shape"]),
+                            "code_bits": int(layer.get("code_bits", 16)),
+                            "qbits": int(layer.get("code_bits", 16)) // 4,
+                        }
+                        rec = _v5.unpack_d4_layer(pd)
+                        out.copy_(torch.from_numpy(np.ascontiguousarray(rec)).to(device))
+        else:
+            gpu_comp, _cpu_comp, _pb = _load_comp_streams(fh, payload_start, header, device)
         stats["comp_stream_s"] = time.perf_counter() - t0
 
         # 4) فك كل طبقة داخل وزن النموذج fp16، وبالتوازي نسخ الأوزان غير المضغوطة
         t0 = time.perf_counter()
         arc_r_bits = int(header.get("arc_params", {}).get("r_bits", 5))
         layers = header["layers"]
-        # ArcGpuUnpacker (numba) يعرف فقط صيغة v3 القديمة (15-بت، r_bits=5) وعلى CUDA فقط
-        use_numba = (
-            device.type == "cuda"
-            and numba_cuda_ok()
-            and arc_r_bits == 5
-            and all(int(l.get("code_bits", 15)) == 15 for l in layers)
-        )
-        if use_numba:
-            unpacker = ArcGpuUnpacker(DIR_TABLE, device=device)
-        else:
-            unpacker = make_unpacker(DIR_TABLE, device=device)
-        mods = dict(model.named_modules())
-        with torch.no_grad():
-            for layer in layers:
-                s_off, s_size = layer["stream_off"], layer["stream_size"]
-                r_off, r_size = layer["rmax_off"], layer["rmax_size"]
-                stream_t = gpu_comp[s_off:s_off + s_size]
-                rmax_t = gpu_comp[r_off:r_off + r_size].view(torch.float32)
-                out = mods[layer["name"]].weight
-                cb = int(layer.get("code_bits", 15))
-                rb = int(layer.get("r_bits", arc_r_bits))
-                unpacker.r_bits = rb
-                if hasattr(unpacker, "inv_r"):
-                    unpacker.inv_r = 1.0 / float((1 << rb) - 1)
-                if use_numba:
-                    unpacker.unpack_into_f16(stream_t, rmax_t, out)
-                else:
-                    unpacker.unpack_into_f16(stream_t, rmax_t, out, code_bits=cb)
+        if not is_v5:
+            # ArcGpuUnpacker (numba) يعرف فقط صيغة v3 القديمة (15-بت، r_bits=5) وعلى CUDA فقط
+            use_numba = (
+                device.type == "cuda"
+                and numba_cuda_ok()
+                and arc_r_bits == 5
+                and all(int(l.get("code_bits", 15)) == 15 for l in layers)
+            )
+            if use_numba:
+                unpacker = ArcGpuUnpacker(DIR_TABLE, device=device)
+            else:
+                unpacker = make_unpacker(DIR_TABLE, device=device)
+            with torch.no_grad():
+                for layer in layers:
+                    s_off, s_size = layer["stream_off"], layer["stream_size"]
+                    r_off, r_size = layer["rmax_off"], layer["rmax_size"]
+                    stream_t = gpu_comp[s_off:s_off + s_size]
+                    rmax_t = gpu_comp[r_off:r_off + r_size].view(torch.float32)
+                    out = mods[layer["name"]].weight
+                    cb = int(layer.get("code_bits", 15))
+                    rb = int(layer.get("r_bits", arc_r_bits))
+                    unpacker.r_bits = rb
+                    if hasattr(unpacker, "inv_r"):
+                        unpacker.inv_r = 1.0 / float((1 << rb) - 1)
+                    if use_numba:
+                        unpacker.unpack_into_f16(stream_t, rmax_t, out)
+                    else:
+                        unpacker.unpack_into_f16(stream_t, rmax_t, out, code_bits=cb)
 
         nonlinear = header["nonlinear"]
         pin_nl = None
@@ -1657,6 +1798,7 @@ def load_arc(path, device="cuda", with_tokenizer=True, verbose=False, return_sta
         fh.close()
 
     # تحرير المخزن المضغوط والذاكرة المثبتة
+    gpu_comp = None
     del gpu_comp
     if pin_nl is not None:
         del pin_nl
@@ -1712,10 +1854,17 @@ def load_arc_fused(path, device="cuda", with_tokenizer=True, verbose=False, retu
             raise ValueError(f"Not an .arc file: bad magic {magic!r}")
         (header_len,) = struct.unpack("<Q", fh.read(8))
         header = json.loads(fh.read(header_len).decode("utf-8"))
-        if header.get("version") != FORMAT_VERSION:
+        if header.get("version") not in (FORMAT_VERSION, _v5.V5_VERSION):
             raise ValueError(f"Unsupported .arc version: {header.get('version')}")
         payload_start = fh.tell()
         payload_bias = _payload_bias(payload_start, header)
+        if header.get("format") == _v5.V5_FORMAT:
+            from .v5_runtime import load_arc_v5_fused
+            return load_arc_v5_fused(
+                fh, header, payload_start, path, device,
+                with_tokenizer=with_tokenizer, verbose=verbose,
+                return_stats=return_stats, cpu_modules=cpu_modules,
+            )
         _mm_holder = {"mm": None}
 
         def _get_mm():
@@ -2006,6 +2155,15 @@ def main():
     p_pack.add_argument("--stream-shards", action="store_true",
                         help="Download safetensors shards from HF on demand and delete each after "
                              "packing (for huge checkpoints, e.g. Qwen4-35B-A3B ~113GB BF16)")
+    p_pack.add_argument("--v5", action="store_true",
+                        help="ARC v5: 4D hyperspherical codes + analytical mixed precision "
+                             "(target ~4.5 bits/weight, dense models)")
+    p_pack.add_argument("--v5-target-bits", type=float, default=4.5,
+                        help="V5 average bits/weight target for analytical mixed precision (default 4.5)")
+    p_pack.add_argument("--v5-mode", default=None, choices=[None, "h4_16", "h4_19", "h4_20", "d4_16"],
+                        help="V5 force a single codec for all layers (disables mixed precision)")
+    p_pack.add_argument("--v5-low-mode", default="h4_16", choices=["h4_16", "h4_19", "h4_20", "d4_16"])
+    p_pack.add_argument("--v5-high-mode", default="h4_19", choices=["h4_16", "h4_19", "h4_20", "d4_16"])
 
     p_chat = sub.add_parser("chat", help="Load .arc and chat")
     p_chat.add_argument("--arc", required=True)
@@ -2037,6 +2195,8 @@ def main():
     args = parser.parse_args()
     if args.cmd == "pack":
         pack_r_bits = 5 if args.v3 else args.r_bits
+        if args.v5 and args.no_streaming:
+            raise SystemExit("--v5 requires streaming mode (do not pass --no-streaming)")
         if not args.no_streaming:
             save_arc_streaming(
                 args.model,
@@ -2051,6 +2211,11 @@ def main():
                 zstd_compress=args.zstd,
                 zstd_level=args.zstd_level,
                 stream_shards=args.stream_shards,
+                v5=args.v5,
+                v5_target_bits=args.v5_target_bits,
+                v5_force_mode=args.v5_mode,
+                v5_low_mode=args.v5_low_mode,
+                v5_high_mode=args.v5_high_mode,
             )
         else:
             print(f"Loading {args.model} (fp32 CPU) ...")

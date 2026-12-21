@@ -1,0 +1,242 @@
+{
+  "model": "v4",
+  "task": "mmlu",
+  "protocol": "zero-shot letter logit at final prompt position (single forward, prompt ends 'Answer:')",
+  "n": 14042,
+  "correct": 6444,
+  "accuracy": 0.4589,
+  "elapsed_s": 369.5,
+  "tokens_scored": 1555475,
+  "tokens_per_s": 4209.3,
+  "max_prompt_tokens": 998,
+  "by_subject": {
+    "abstract_algebra": {
+      "n": 100,
+      "acc": 0.21
+    },
+    "anatomy": {
+      "n": 135,
+      "acc": 0.437
+    },
+    "astronomy": {
+      "n": 152,
+      "acc": 0.5197
+    },
+    "business_ethics": {
+      "n": 100,
+      "acc": 0.41
+    },
+    "clinical_knowledge": {
+      "n": 265,
+      "acc": 0.5623
+    },
+    "college_biology": {
+      "n": 144,
+      "acc": 0.5417
+    },
+    "college_chemistry": {
+      "n": 100,
+      "acc": 0.43
+    },
+    "college_computer_science": {
+      "n": 100,
+      "acc": 0.4
+    },
+    "college_mathematics": {
+      "n": 100,
+      "acc": 0.35
+    },
+    "college_medicine": {
+      "n": 173,
+      "acc": 0.5665
+    },
+    "college_physics": {
+      "n": 102,
+      "acc": 0.451
+    },
+    "computer_security": {
+      "n": 100,
+      "acc": 0.52
+    },
+    "conceptual_physics": {
+      "n": 235,
+      "acc": 0.4596
+    },
+    "econometrics": {
+      "n": 114,
+      "acc": 0.2895
+    },
+    "electrical_engineering": {
+      "n": 145,
+      "acc": 0.4414
+    },
+    "elementary_mathematics": {
+      "n": 378,
+      "acc": 0.3995
+    },
+    "formal_logic": {
+      "n": 126,
+      "acc": 0.4048
+    },
+    "global_facts": {
+      "n": 100,
+      "acc": 0.28
+    },
+    "high_school_biology": {
+      "n": 310,
+      "acc": 0.6613
+    },
+    "high_school_chemistry": {
+      "n": 203,
+      "acc": 0.4483
+    },
+    "high_school_computer_science": {
+      "n": 100,
+      "acc": 0.5
+    },
+    "high_school_european_history": {
+      "n": 165,
+      "acc": 0.5333
+    },
+    "high_school_geography": {
+      "n": 198,
+      "acc": 0.6212
+    },
+    "high_school_government_and_politics": {
+      "n": 193,
+      "acc": 0.5803
+    },
+    "high_school_macroeconomics": {
+      "n": 390,
+      "acc": 0.5231
+    },
+    "high_school_mathematics": {
+      "n": 270,
+      "acc": 0.3185
+    },
+    "high_school_microeconomics": {
+      "n": 238,
+      "acc": 0.5504
+    },
+    "high_school_physics": {
+      "n": 151,
+      "acc": 0.3642
+    },
+    "high_school_psychology": {
+      "n": 545,
+      "acc": 0.6514
+    },
+    "high_school_statistics": {
+      "n": 216,
+      "acc": 0.5417
+    },
+    "high_school_us_history": {
+      "n": 204,
+      "acc": 0.4755
+    },
+    "high_school_world_history": {
+      "n": 237,
+      "acc": 0.5865
+    },
+    "human_aging": {
+      "n": 223,
+      "acc": 0.4215
+    },
+    "human_sexuality": {
+      "n": 131,
+      "acc": 0.4962
+    },
+    "international_law": {
+      "n": 121,
+      "acc": 0.5537
+    },
+    "jurisprudence": {
+      "n": 108,
+      "acc": 0.5185
+    },
+    "logical_fallacies": {
+      "n": 163,
+      "acc": 0.4724
+    },
+    "machine_learning": {
+      "n": 112,
+      "acc": 0.2679
+    },
+    "management": {
+      "n": 103,
+      "acc": 0.6311
+    },
+    "marketing": {
+      "n": 234,
+      "acc": 0.7051
+    },
+    "medical_genetics": {
+      "n": 100,
+      "acc": 0.43
+    },
+    "miscellaneous": {
+      "n": 783,
+      "acc": 0.5287
+    },
+    "moral_disputes": {
+      "n": 346,
+      "acc": 0.3931
+    },
+    "moral_scenarios": {
+      "n": 895,
+      "acc": 0.2726
+    },
+    "nutrition": {
+      "n": 306,
+      "acc": 0.5131
+    },
+    "philosophy": {
+      "n": 311,
+      "acc": 0.4823
+    },
+    "prehistory": {
+      "n": 324,
+      "acc": 0.4506
+    },
+    "professional_accounting": {
+      "n": 282,
+      "acc": 0.3794
+    },
+    "professional_law": {
+      "n": 1534,
+      "acc": 0.3409
+    },
+    "professional_medicine": {
+      "n": 272,
+      "acc": 0.4338
+    },
+    "professional_psychology": {
+      "n": 612,
+      "acc": 0.4232
+    },
+    "public_relations": {
+      "n": 110,
+      "acc": 0.5091
+    },
+    "security_studies": {
+      "n": 245,
+      "acc": 0.5388
+    },
+    "sociology": {
+      "n": 201,
+      "acc": 0.6219
+    },
+    "us_foreign_policy": {
+      "n": 100,
+      "acc": 0.42
+    },
+    "virology": {
+      "n": 166,
+      "acc": 0.3614
+    },
+    "world_religions": {
+      "n": 171,
+      "acc": 0.4912
+    }
+  }
+}

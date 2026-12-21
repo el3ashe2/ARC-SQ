@@ -1,0 +1,13 @@
+{
+  "model": "orig",
+  "task": "arc_challenge",
+  "protocol": "zero-shot letter logit at final prompt position (single forward, prompt ends 'Answer:')",
+  "n": 1172,
+  "correct": 711,
+  "accuracy": 0.6067,
+  "elapsed_s": 20.5,
+  "tokens_scored": 79281,
+  "tokens_per_s": 3870.9,
+  "max_prompt_tokens": 197,
+  "by_subject": {}
+}
